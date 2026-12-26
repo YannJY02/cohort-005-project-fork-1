@@ -115,11 +115,21 @@ function getCourseWithDetails(id: number) {
           .all()
       : [];
 
+  const lessonsByModule = new Map<number, typeof courseLessons>();
+  for (const lesson of courseLessons) {
+    const group = lessonsByModule.get(lesson.moduleId);
+    if (group) {
+      group.push(lesson);
+    } else {
+      lessonsByModule.set(lesson.moduleId, [lesson]);
+    }
+  }
+
   return {
     ...course,
     modules: courseModules.map((mod) => ({
       ...mod,
-      lessons: courseLessons.filter((l) => l.moduleId === mod.id),
+      lessons: lessonsByModule.get(mod.id) ?? [],
     })),
   };
 }

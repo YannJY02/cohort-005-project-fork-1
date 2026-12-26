@@ -610,16 +610,19 @@ function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
       .returning()
       .get();
 
-    for (const result of questionResults) {
-      if (result.selectedOptionId !== null) {
-        db.insert(quizAnswers)
-          .values({
-            attemptId: attempt.id,
-            questionId: result.questionId,
-            selectedOptionId: result.selectedOptionId,
-          })
-          .run();
-      }
+    let insertAnswer;
+    for (const { questionId, selectedOptionId } of questionResults) {
+      if (selectedOptionId === null) continue;
+
+      insertAnswer ??= db
+        .insert(quizAnswers)
+        .values({
+          attemptId: attempt.id,
+          questionId: sql.placeholder("questionId"),
+          selectedOptionId: sql.placeholder("selectedOptionId"),
+        })
+        .prepare();
+      insertAnswer.run({ questionId, selectedOptionId });
     }
 
     return {

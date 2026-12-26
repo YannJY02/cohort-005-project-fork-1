@@ -143,21 +143,17 @@ function getLessonCountForCourse(courseId: number) {
 }
 
 function updateCourse(id: number, title: string, description: string) {
-  return db
-    .update(courses)
+  db.update(courses)
     .set({ title, description, updatedAt: new Date().toISOString() })
     .where(eq(courses.id, id))
-    .returning()
-    .get();
+    .run();
 }
 
 function updateCourseStatus(id: number, status: CourseStatus) {
-  return db
-    .update(courses)
+  db.update(courses)
     .set({ status, updatedAt: new Date().toISOString() })
     .where(eq(courses.id, id))
-    .returning()
-    .get();
+    .run();
 }
 
 function updateCourseSalesCopy(id: number, salesCopy: string) {
@@ -165,12 +161,10 @@ function updateCourseSalesCopy(id: number, salesCopy: string) {
     throw new Error("Sales copy cannot be empty");
   }
 
-  return db
-    .update(courses)
+  db.update(courses)
     .set({ salesCopy, updatedAt: new Date().toISOString() })
     .where(eq(courses.id, id))
-    .returning()
-    .get();
+    .run();
 }
 
 function updateCoursePrice(id: number, price: number) {

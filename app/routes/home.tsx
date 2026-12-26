@@ -23,16 +23,8 @@ function getUserById(id: number) {
 
 const FEATURED_LIMIT = 3;
 
-function getCatalogTotals(featuredCount: number) {
-  // A short page already tells us the exact number of published courses.
-  if (featuredCount < FEATURED_LIMIT) {
-    return {
-      totalCourses: featuredCount,
-      totalCategories:
-        db.select({ count: count() }).from(categories).get()?.count ?? 0,
-    };
-  }
-
+function getFeaturedCourses() {
+  // Count up to 50 eligible IDs in the same SQLite snapshot as the cards.
   const catalog = db
     .select({ id: courses.id })
     .from(courses)
@@ -42,13 +34,6 @@ function getCatalogTotals(featuredCount: number) {
     .limit(50)
     .as("catalog");
 
-  return db
-    .select({ totalCourses: count(), totalCategories: db.$count(categories) })
-    .from(catalog)
-    .get();
-}
-
-function getFeaturedCourses() {
   const featured = db
     .select({
       id: courses.id,
@@ -67,6 +52,7 @@ function getFeaturedCourses() {
       instructorName: users.name,
       instructorAvatarUrl: users.avatarUrl,
       categoryName: categories.name,
+      totalCourses: db.$count(catalog),
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
@@ -117,8 +103,9 @@ export function meta({}: Route.MetaArgs) {
 }
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const featuredCourses = getFeaturedCourses();
-  const totals = getCatalogTotals(featuredCourses.length);
+  const featured = getFeaturedCourses();
+  const totalCategories =
+    db.select({ count: count() }).from(categories).get()?.count ?? 0;
   const users = getAllUsers();
   const currentUserId = await getCurrentUserId(request);
   const currentUser = currentUserId ? getUserById(currentUserId) : null;
@@ -126,9 +113,9 @@ export async function loader({ request }: Route.LoaderArgs) {
   const countryTierInfo = getCountryTierInfo(devCountry);
 
   return {
-    featuredCourses,
-    totalCourses: totals?.totalCourses ?? 0,
-    totalCategories: totals?.totalCategories ?? 0,
+    featuredCourses: featured.map(({ totalCourses, ...course }) => course),
+    totalCourses: featured[0]?.totalCourses ?? 0,
+    totalCategories,
     users: users.map((u) => ({ id: u.id, name: u.name, role: u.role })),
     currentUser: currentUser
       ? { id: currentUser.id, name: currentUser.name, role: currentUser.role }

@@ -41,6 +41,41 @@ describe("home course catalog", () => {
     });
   });
 
+  it.each([
+    [1, CourseStatus.Draft],
+    [4, CourseStatus.Published],
+  ] as const)(
+    "keeps the featured total when course %i becomes %s after selection",
+    async (id, status) => {
+      const { course } = seedBaseData(db);
+      db.insert(courses)
+        .values([
+          { ...course, id: 2, slug: "second" },
+          { ...course, id: 3, slug: "third" },
+          { ...course, id: 4, slug: "fourth", status: CourseStatus.Draft },
+        ])
+        .run();
+
+      // Change the catalog between the featured read and the next statement.
+      const prepare = db.$client.prepare.bind(db.$client);
+      vi.spyOn(db.$client, "prepare")
+        .mockImplementationOnce(prepare)
+        .mockImplementationOnce((sql) => {
+          prepare("UPDATE courses SET status = ? WHERE id = ?").run(status, id);
+          db.$client.exec(
+            "INSERT INTO categories (name, slug) VALUES ('New', 'new')"
+          );
+          return prepare(sql);
+        });
+
+      const result = await loadHome();
+      expect(result.featuredCourses.map((c) => c.id)).toEqual([1, 2, 3]);
+      expect(result.totalCourses).toBe(3);
+      expect(result.totalCategories).toBe(2);
+      expect(result.featuredCourses[0]).not.toHaveProperty("totalCourses");
+    }
+  );
+
   it("caps the total at 50 and preserves newest-first order across ties", async () => {
     const { course, category, instructor } = seedBaseData(db);
     db.insert(categories).values({ name: "Empty", slug: "empty" }).run();

@@ -195,6 +195,11 @@ function getLessonProgress(userId: number, lessonId: number) {
 function getLessonProgressMap(userId: number, courseLessons: FlatLesson[]) {
   const progress: Record<number, string> = {};
   for (const lessonIds of idBatches(courseLessons)) {
+    // Direct binds are faster for tiny batches and avoid rounding large IDs in JSON.
+    const ids =
+      lessonIds.length >= 5 && lessonIds.every(Number.isSafeInteger)
+        ? sql`(select value from json_each(${JSON.stringify(lessonIds)}))`
+        : lessonIds;
     const records = db
       .select({
         lessonId: lessonProgress.lessonId,
@@ -204,7 +209,7 @@ function getLessonProgressMap(userId: number, courseLessons: FlatLesson[]) {
       .where(
         and(
           eq(lessonProgress.userId, userId),
-          inArray(lessonProgress.lessonId, lessonIds)
+          inArray(lessonProgress.lessonId, ids)
         )
       )
       .orderBy(lessonProgress.lessonId, lessonProgress.id)

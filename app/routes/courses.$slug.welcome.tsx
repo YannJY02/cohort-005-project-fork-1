@@ -9,7 +9,7 @@ import {
   lessons,
   enrollments,
 } from "~/db/schema";
-import { eq, and, or } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { getCurrentUserId } from "~/lib/session";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -63,16 +63,23 @@ function getCourseWithDetails(id: number) {
       ? db
           .select()
           .from(lessons)
-          .where(or(...moduleIds.map((mid) => eq(lessons.moduleId, mid)))!)
+          .where(inArray(lessons.moduleId, moduleIds))
           .orderBy(lessons.position)
           .all()
       : [];
+
+  const lessonsByModule = new Map<number, typeof courseLessons>();
+  for (const lesson of courseLessons) {
+    const group = lessonsByModule.get(lesson.moduleId);
+    if (group) group.push(lesson);
+    else lessonsByModule.set(lesson.moduleId, [lesson]);
+  }
 
   return {
     ...course,
     modules: courseModules.map((mod) => ({
       ...mod,
-      lessons: courseLessons.filter((l) => l.moduleId === mod.id),
+      lessons: lessonsByModule.get(mod.id) ?? [],
     })),
   };
 }

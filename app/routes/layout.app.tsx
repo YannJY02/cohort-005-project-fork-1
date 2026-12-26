@@ -20,11 +20,23 @@ import {
 } from "~/db/schema";
 
 function getAllUsers() {
-  return db.select().from(users).all();
+  return db
+    .select({ id: users.id, name: users.name, role: users.role })
+    .from(users)
+    .all();
 }
 
 function getUserById(id: number) {
-  return db.select().from(users).where(eq(users.id, id)).get();
+  return db
+    .select({
+      id: users.id,
+      name: users.name,
+      role: users.role,
+      avatarUrl: users.avatarUrl,
+    })
+    .from(users)
+    .where(eq(users.id, id))
+    .get();
 }
 
 function getTeamForAdmin(userId: number) {

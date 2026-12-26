@@ -49,7 +49,7 @@ function getProgressByCourse(userId: number) {
     .from(enrollments)
     .where(eq(enrollments.userId, userId));
 
-  const rows = db
+  const progressQuery = db
     .select({
       courseId: modules.courseId,
       lessonId: lessons.id,
@@ -71,13 +71,16 @@ function getProgressByCourse(userId: number) {
       lessons.position,
       lessons.id,
       lessonProgress.id
-    )
-    .all();
+    );
 
+  // Read columns in select order to avoid an extra object per progress row.
+  const rows = db.values<
+    [courseId: number, lessonId: number, status: LessonProgressStatus | null]
+  >(progressQuery);
   const byCourse = new Map<number, CourseProgress>();
   let previousLessonId: number | undefined;
 
-  for (const { courseId, lessonId, status } of rows) {
+  for (const [courseId, lessonId, status] of rows) {
     let course = byCourse.get(courseId);
     if (!course) {
       course = { totalLessons: 0, completedLessons: 0, nextLessonId: null };

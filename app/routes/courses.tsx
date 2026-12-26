@@ -87,22 +87,20 @@ function buildCourseQuery(
   return sorted.limit(limit).offset(offset).all();
 }
 
-function getLessonCountForCourse(courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
+function getLessonCounts(courseIds: number[]) {
+  const counts = new Map<number, number>();
+  if (courseIds.length === 0) return counts;
+
+  const rows = db
+    .select({ courseId: modules.courseId, count: sql<number>`count(*)` })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(inArray(modules.courseId, courseIds))
+    .groupBy(modules.courseId)
     .all();
 
-  if (courseModules.length === 0) return 0;
-
-  const count = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .get();
-
-  return count?.count ?? 0;
+  for (const row of rows) counts.set(row.courseId, row.count);
+  return counts;
 }
 
 function getAllCategories() {
@@ -113,121 +111,43 @@ function getAllCategories() {
     .all();
 }
 
-function getUserEnrolledCourses(userId: number) {
-  return db
-    .select({
-      enrollmentId: enrollmentsTable.id,
-      courseId: enrollmentsTable.courseId,
-      enrolledAt: enrollmentsTable.enrolledAt,
-      completedAt: enrollmentsTable.completedAt,
-      courseTitle: coursesTable.title,
-      courseSlug: coursesTable.slug,
-      courseDescription: coursesTable.description,
-      coverImageUrl: coursesTable.coverImageUrl,
-    })
+function getCompletedLessonCounts(courseIds: number[], userId: number | null) {
+  const counts = new Map<number, number>();
+  if (!userId || courseIds.length === 0) return counts;
+
+  const enrolled = db
+    .selectDistinct({ courseId: enrollmentsTable.courseId })
     .from(enrollmentsTable)
-    .innerJoin(coursesTable, eq(enrollmentsTable.courseId, coursesTable.id))
-    .where(eq(enrollmentsTable.userId, userId))
-    .all();
-}
-
-function getCourseLessonIds(courseId: number): number[] {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  return courseLessons.map((l) => l.id);
-}
-
-function calculateProgress(
-  userId: number,
-  courseId: number,
-  weightByDuration: boolean
-) {
-  const lessonIds = getCourseLessonIds(courseId);
-
-  if (lessonIds.length === 0) return 0;
-
-  if (weightByDuration) {
-    const courseLessons = db
-      .select({
-        id: lessons.id,
-        durationMinutes: lessons.durationMinutes,
-      })
-      .from(lessons)
-      .where(or(...lessonIds.map((id) => eq(lessons.id, id)))!)
-      .all();
-
-    const totalDuration = courseLessons.reduce(
-      (sum, l) => sum + (l.durationMinutes ?? 1),
-      0
-    );
-
-    if (totalDuration === 0) return 0;
-
-    const completed = db
-      .select()
-      .from(lessonProgress)
-      .where(
-        and(
-          eq(lessonProgress.userId, userId),
-          eq(lessonProgress.status, LessonProgressStatus.Completed),
-          or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
-        )
+    .where(
+      and(
+        eq(enrollmentsTable.userId, userId),
+        inArray(enrollmentsTable.courseId, courseIds)
       )
-      .all();
+    )
+    .all();
 
-    const completedIds = new Set(completed.map((p) => p.lessonId));
+  if (enrolled.length === 0) return counts;
 
-    const completedDuration = courseLessons
-      .filter((l) => completedIds.has(l.id))
-      .reduce((sum, l) => sum + (l.durationMinutes ?? 1), 0);
+  // An absent entry means unenrolled. Duplicate enrollments must not multiply completions.
+  for (const row of enrolled) counts.set(row.courseId, 0);
 
-    return Math.round((completedDuration / totalDuration) * 100);
-  }
-
-  const completedCount = db
-    .select({ count: sql<number>`count(*)` })
+  const rows = db
+    .select({ courseId: modules.courseId, count: sql<number>`count(*)` })
     .from(lessonProgress)
+    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
     .where(
       and(
         eq(lessonProgress.userId, userId),
         eq(lessonProgress.status, LessonProgressStatus.Completed),
-        or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
+        inArray(modules.courseId, [...counts.keys()])
       )
     )
-    .get();
+    .groupBy(modules.courseId)
+    .all();
 
-  return Math.round(((completedCount?.count ?? 0) / lessonIds.length) * 100);
-}
-
-function getCompletedLessonCount(userId: number, courseId: number) {
-  const lessonIds = getCourseLessonIds(courseId);
-  if (lessonIds.length === 0) return 0;
-
-  const result = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed),
-        or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
-      )
-    )
-    .get();
-
-  return result?.count ?? 0;
+  for (const row of rows) counts.set(row.courseId, row.count);
+  return counts;
 }
 
 type CourseRatingSummary = {
@@ -294,34 +214,29 @@ export async function loader({ request, url }: Route.LoaderArgs) {
   const currentUserId = await getCurrentUserId(request);
   const country = await resolveCountry(request);
 
-  // Build a map of courseId -> progress for enrolled courses
-  const progressMap = new Map<
-    number,
-    { progress: number; completedLessons: number }
-  >();
-  if (currentUserId) {
-    const enrollments = getUserEnrolledCourses(currentUserId);
-    for (const enrollment of enrollments) {
-      progressMap.set(enrollment.courseId, {
-        progress: calculateProgress(currentUserId, enrollment.courseId, false),
-        completedLessons: getCompletedLessonCount(currentUserId, enrollment.courseId),
-      });
-    }
-  }
-
-  const ratingSummaries = getCourseRatingSummaries(courses.map((c) => c.id));
+  const courseIds = courses.map((course) => course.id);
+  const lessonCounts = getLessonCounts(courseIds);
+  const completedCounts = getCompletedLessonCounts(courseIds, currentUserId);
+  const ratingSummaries = getCourseRatingSummaries(courseIds);
 
   const coursesWithLessonCount = courses.map((course) => {
-    const userProgress = progressMap.get(course.id);
+    const lessonCount = lessonCounts.get(course.id) ?? 0;
+    const completedLessons = completedCounts.get(course.id) ?? null;
+    const progress =
+      completedLessons === null
+        ? null
+        : lessonCount === 0
+          ? 0
+          : Math.round((completedLessons / lessonCount) * 100);
     const pppPrice = course.pppEnabled
       ? calculatePppPrice(course.price, country)
       : course.price;
     const rating = ratingSummaries.get(course.id);
     return {
       ...course,
-      lessonCount: getLessonCountForCourse(course.id),
-      progress: userProgress?.progress ?? null,
-      completedLessons: userProgress?.completedLessons ?? null,
+      lessonCount,
+      progress,
+      completedLessons,
       pppPrice,
       ratingAverage: rating?.average ?? null,
       ratingCount: rating?.count ?? 0,

@@ -116,6 +116,54 @@ it("keeps enrollment order and uses completedAt even with duplicate progress", a
   });
 });
 
+it("rounds only lookup keys and counts distinct lesson and progress rows per course", async () => {
+  const { user, course } = seedBaseData(testDb);
+  // These three SQLite integers all become the same JS number.
+  const key = 1000000000000000128n;
+  testDb
+    .insert(courses)
+    .values([
+      { ...course, id: sql`${key}`, slug: "lookup" },
+      { ...course, id: sql`${key + 1n}`, slug: "enrolled" },
+    ])
+    .run();
+  testDb.run(sql`
+    INSERT INTO enrollments (user_id, course_id, enrolled_at) VALUES
+      (${user.id}, ${course.id}, '2026'),
+      (${user.id}, ${key + 1n}, '2026')
+  `);
+  testDb.run(sql`
+    INSERT INTO modules (id, course_id, title, position, created_at) VALUES
+      (${key}, ${course.id}, 'First', 1, '2026'),
+      (${key + 1n}, ${course.id}, 'Second', 2, '2026'),
+      (${key + 2n}, ${key}, 'Other course', 1, '2026')
+  `);
+  testDb.run(sql`
+    INSERT INTO lessons (id, module_id, title, position, created_at) VALUES
+      (${key}, ${key}, 'First', 1, '2026'),
+      (${key + 1n}, ${key}, 'Second', 2, '2026'),
+      (3, ${key + 1n}, 'Unmatched', 1, '2026')
+  `);
+  testDb.run(sql`
+    INSERT INTO lesson_progress (id, user_id, lesson_id, status) VALUES
+      (1, ${user.id}, ${key}, 'in_progress'),
+      (${key}, ${user.id}, ${key}, 'completed'),
+      (${key + 1n}, ${user.id}, ${key}, 'completed'),
+      (${key + 2n}, ${user.id}, ${key + 1n}, 'completed')
+  `);
+
+  const progress = {
+    totalLessons: 2,
+    completedLessons: 2,
+    progress: 100,
+    nextLessonId: Number(key),
+  };
+  expect((await loadDashboard(user.id)).inProgressCourses).toMatchObject([
+    { courseSlug: course.slug, ...progress },
+    { courseSlug: "enrolled", ...progress },
+  ]);
+});
+
 it("finds the last incomplete lesson in a 1,050-lesson course in two reads", async () => {
   const { user, course } = seedBaseData(testDb);
   testDb

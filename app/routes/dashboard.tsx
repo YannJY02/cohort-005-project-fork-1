@@ -9,7 +9,7 @@ import {
   lessonProgress,
   LessonProgressStatus,
 } from "~/db/schema";
-import { and, eq, inArray } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getCurrentUserId } from "~/lib/session";
 import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
@@ -36,65 +36,77 @@ function getUserEnrolledCourses(userId: number) {
     .all();
 }
 
+type RowId = number | string;
+
+function addOnce(ids: Set<RowId>, id: RowId) {
+  const size = ids.size;
+  return ids.add(id).size !== size;
+}
+
 type CourseProgress = {
   totalLessons: number;
   completedLessons: number;
   nextLessonId: number | null;
+  previousLessonId?: number;
+  seenLessons?: Set<RowId>;
+  seenCompletions?: Set<RowId>;
 };
 
-function getProgressByCourse(userId: number) {
-  // A subquery keeps duplicate enrollments from multiplying the lesson rows.
-  const enrolledCourseIds = db
-    .select({ courseId: enrollments.courseId })
-    .from(enrollments)
-    .where(eq(enrollments.userId, userId));
+function getProgressByCourse(userId: number, courseIds: number[]) {
+  const safeInteger = sql`BETWEEN -9007199254740991 AND 9007199254740991`;
 
-  const progressQuery = db
-    .select({
-      courseId: modules.courseId,
-      lessonId: lessons.id,
-      status: lessonProgress.status,
-    })
-    .from(modules)
-    .innerJoin(lessons, eq(lessons.moduleId, modules.id))
-    .leftJoin(
-      lessonProgress,
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.lessonId, lessons.id)
-      )
-    )
-    .where(inArray(modules.courseId, enrolledCourseIds))
-    .orderBy(
-      modules.position,
-      modules.id,
-      lessons.position,
-      lessons.id,
-      lessonProgress.id
-    );
-
-  // Read columns in select order to avoid an extra object per progress row.
+  // Only lookup keys made a round trip through JS numbers in the original
+  // queries. Keep stored foreign keys exact and bind the course list once.
+  // CROSS JOIN + LIMIT -1 lets SQLite index just the selected module keys
+  // instead of building a temporary index over all lessons.
   const rows = db.values<
-    [courseId: number, lessonId: number, status: LessonProgressStatus | null]
-  >(progressQuery);
+    [courseId: number, lessonId: RowId, completionId: RowId | null]
+  >(sql`SELECT
+      m.course_id,
+      CASE WHEN l.module_id ${safeInteger} AND l.id ${safeInteger}
+        THEN l.id ELSE CAST(l.id AS TEXT) END,
+      CASE WHEN p.status = ${LessonProgressStatus.Completed} THEN
+        CASE WHEN p.id ${safeInteger} THEN p.id ELSE CAST(p.id AS TEXT) END
+      END
+    FROM ${lessons} AS l
+    CROSS JOIN (
+      SELECT course_id, id, position, CAST(id AS REAL) AS lookup_id
+      FROM ${modules}
+      WHERE course_id IN (
+        SELECT CAST(value AS REAL) FROM json_each(${JSON.stringify(courseIds)})
+      )
+      LIMIT -1
+    ) AS m ON l.module_id = m.lookup_id
+    LEFT JOIN ${lessonProgress} AS p
+      ON p.user_id = ${userId} AND p.lesson_id = CAST(l.id AS REAL)
+    ORDER BY m.position, m.id, l.position, l.id, p.id`);
   const byCourse = new Map<number, CourseProgress>();
-  let previousLessonId: number | undefined;
 
-  for (const [courseId, lessonId, status] of rows) {
+  for (const [courseId, lessonId, completionId] of rows) {
     let course = byCourse.get(courseId);
     if (!course) {
       course = { totalLessons: 0, completedLessons: 0, nextLessonId: null };
       byCourse.set(courseId, course);
     }
 
-    // Count every completed row, but only the first status determines where to resume.
-    const completed = status === LessonProgressStatus.Completed;
-    if (completed) course.completedLessons++;
-    if (lessonId !== previousLessonId) {
-      previousLessonId = lessonId;
-      course.totalLessons++;
-      if (!completed) course.nextLessonId ??= lessonId;
+    // Safe module and lesson keys keep each lesson's rows contiguous. Text
+    // marks a possible collision where either row may recur elsewhere.
+    if (typeof lessonId === "number") {
+      if (completionId !== null) course.completedLessons++;
+      if (course.previousLessonId === lessonId) continue;
+      course.previousLessonId = lessonId;
+    } else {
+      if (completionId !== null) {
+        const completions = (course.seenCompletions ??= new Set());
+        if (addOnce(completions, completionId)) course.completedLessons++;
+      }
+      const lessons = (course.seenLessons ??= new Set());
+      if (!addOnce(lessons, lessonId)) continue;
     }
+
+    // Only the first status of each physical lesson determines where to resume.
+    course.totalLessons++;
+    if (completionId === null) course.nextLessonId ??= Number(lessonId);
   }
 
   return byCourse;
@@ -122,7 +134,10 @@ export async function loader({ request }: Route.LoaderArgs) {
     return { inProgressCourses: [], completedCourses: [] };
   }
 
-  const progressByCourse = getProgressByCourse(currentUserId);
+  const progressByCourse = getProgressByCourse(
+    currentUserId,
+    enrolledCourses.map((course) => course.courseId)
+  );
   const coursesWithProgress = enrolledCourses.map((enrollment) => {
     const {
       completedLessons = 0,

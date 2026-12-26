@@ -1,0 +1,116 @@
+import { RouterContextProvider } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { categories, courses, CourseStatus, lessons, modules } from "~/db/schema";
+import { createTestDb, seedBaseData } from "~/test/setup";
+import { loader } from "./home";
+
+let db: ReturnType<typeof createTestDb>;
+vi.mock("~/db", () => ({
+  get db() {
+    return db;
+  },
+}));
+
+function loadHome() {
+  const url = new URL("https://example.test/");
+  return loader({
+    request: new Request(url),
+    url,
+    params: {},
+    pattern: "/",
+    context: new RouterContextProvider(),
+  });
+}
+
+describe("home course catalog", () => {
+  beforeEach(() => {
+    db = createTestDb();
+  });
+
+  afterEach(() => {
+    db.$client.close();
+  });
+
+  it("counts unused categories even when no courses are published", async () => {
+    seedBaseData(db);
+    db.update(courses).set({ status: CourseStatus.Draft }).run();
+    expect(await loadHome()).toMatchObject({
+      featuredCourses: [],
+      totalCourses: 0,
+      totalCategories: 1,
+    });
+  });
+
+  it("caps the total at 50 and preserves newest-first order across ties", async () => {
+    const { course, category, instructor } = seedBaseData(db);
+    db.insert(categories).values({ name: "Empty", slug: "empty" }).run();
+    const newest = new Date(Date.parse(course.createdAt) + 1000).toISOString();
+    db.insert(courses)
+      .values([
+        ...Array.from({ length: 49 }, (_, i) => ({
+          ...course,
+          id: i + 2,
+          slug: `course-${i + 2}`,
+        })),
+        { ...course, id: 51, slug: "newest", createdAt: newest },
+        {
+          ...course,
+          id: 52,
+          slug: "archive",
+          createdAt: newest,
+          status: CourseStatus.Archived,
+        },
+      ])
+      .run();
+    db.insert(modules)
+      .values([
+        { courseId: 1, title: "Empty", position: 1 },
+        { courseId: 2, title: "Two", position: 1 },
+        { courseId: 3, title: "Outside featured", position: 1 },
+        { courseId: 2, title: "Second module", position: 2 },
+      ])
+      .run();
+    db.insert(lessons)
+      .values([
+        { moduleId: 2, title: "Lesson", position: 1 },
+        { moduleId: 3, title: "Other", position: 1 },
+        { moduleId: 4, title: "Another lesson", position: 1 },
+      ])
+      .run();
+
+    const result = await loadHome();
+    expect(result.totalCourses).toBe(50);
+    expect(result.totalCategories).toBe(2);
+    expect(result.featuredCourses.map((c) => [c.id, c.lessonCount])).toEqual([
+      [51, 0],
+      [1, 0],
+      [2, 2],
+    ]);
+    expect(result.featuredCourses[1]).toMatchObject({
+      salesCopy: course.salesCopy,
+      categoryName: category.name,
+      instructorName: instructor.name,
+    });
+  });
+
+  it("counts lessons across 1,050 modules without exceeding SQLite's expression depth", async () => {
+    const { course } = seedBaseData(db);
+    db.insert(modules)
+      .values(
+        Array.from({ length: 1050 }, (_, position) => ({
+          courseId: course.id,
+          title: "Module",
+          position,
+        }))
+      )
+      .run();
+    db.$client.exec(`
+      INSERT INTO lessons (module_id, title, position, created_at)
+      SELECT id, 'Lesson', 1, created_at FROM modules
+    `);
+
+    expect((await loadHome()).featuredCourses).toMatchObject([
+      { id: course.id, lessonCount: 1050 },
+    ]);
+  });
+});

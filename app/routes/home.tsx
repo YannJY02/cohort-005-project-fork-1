@@ -9,7 +9,7 @@ import { CourseImage } from "~/components/course-image";
 import { DevUI } from "~/components/dev-ui";
 import { getCurrentUserId, getDevCountry } from "~/lib/session";
 import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
-import { eq, like, and, or, sql } from "drizzle-orm";
+import { count, desc, eq, inArray } from "drizzle-orm";
 import { db } from "~/db";
 import { courses, categories, users, modules, lessons } from "~/db/schema";
 
@@ -21,32 +21,35 @@ function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
 }
 
-function getAllCategories() {
-  return db.select().from(categories).orderBy(categories.name).all();
+const FEATURED_LIMIT = 3;
+
+function getCatalogTotals(featuredCount: number) {
+  // A short page already tells us the exact number of published courses.
+  if (featuredCount < FEATURED_LIMIT) {
+    return {
+      totalCourses: featuredCount,
+      totalCategories:
+        db.select({ count: count() }).from(categories).get()?.count ?? 0,
+    };
+  }
+
+  const catalog = db
+    .select({ id: courses.id })
+    .from(courses)
+    .innerJoin(users, eq(courses.instructorId, users.id))
+    .innerJoin(categories, eq(courses.categoryId, categories.id))
+    .where(eq(courses.status, CourseStatus.Published))
+    .limit(50)
+    .as("catalog");
+
+  return db
+    .select({ totalCourses: count(), totalCategories: db.$count(categories) })
+    .from(catalog)
+    .get();
 }
 
-function buildCourseQuery(
-  search: string | null,
-  category: string | null,
-  status: CourseStatus | null,
-  sortBy: string | null,
-  limit: number,
-  offset: number
-) {
-  const conditions = [];
-
-  if (status) {
-    conditions.push(eq(courses.status, status));
-  }
-
-  if (search) {
-    const term = `%${search}%`;
-    conditions.push(
-      or(like(courses.title, term), like(courses.description, term))!
-    );
-  }
-
-  const query = db
+function getFeaturedCourses() {
+  const featured = db
     .select({
       id: courses.id,
       title: courses.title,
@@ -67,41 +70,43 @@ function buildCourseQuery(
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
-    .innerJoin(categories, eq(courses.categoryId, categories.id));
-
-  if (category) {
-    conditions.push(eq(categories.slug, category));
-  }
-
-  const filtered =
-    conditions.length > 0 ? query.where(and(...conditions)) : query;
-
-  const sorted =
-    sortBy === "title"
-      ? filtered.orderBy(courses.title)
-      : sortBy === "oldest"
-        ? filtered.orderBy(courses.createdAt)
-        : filtered.orderBy(sql`${courses.createdAt} DESC`);
-
-  return sorted.limit(limit).offset(offset).all();
-}
-
-function getLessonCountForCourse(courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
+    .innerJoin(categories, eq(courses.categoryId, categories.id))
+    .where(eq(courses.status, CourseStatus.Published))
+    .orderBy(desc(courses.createdAt))
+    .limit(FEATURED_LIMIT)
     .all();
 
-  if (courseModules.length === 0) return 0;
+  if (featured.length === 0) return [];
 
-  const count = db
-    .select({ count: sql<number>`count(*)` })
+  const ids = featured.map((course) => course.id);
+  // Keep the module IDs in SQLite, including for courses with thousands of modules.
+  const featuredModules = db
+    .select({ id: modules.id })
+    .from(modules)
+    .where(inArray(modules.courseId, ids));
+
+  if (featured.length === 1) {
+    const result = db
+      .select({ lessonCount: count() })
+      .from(lessons)
+      .where(inArray(lessons.moduleId, featuredModules))
+      .get();
+    return [{ ...featured[0], lessonCount: result?.lessonCount ?? 0 }];
+  }
+
+  const counts = db
+    .select({ courseId: modules.courseId, lessonCount: count() })
     .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .get();
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(inArray(lessons.moduleId, featuredModules))
+    .groupBy(modules.courseId)
+    .all();
 
-  return count?.count ?? 0;
+  return featured.map((course) => ({
+    ...course,
+    lessonCount:
+      counts.find((row) => row.courseId === course.id)?.lessonCount ?? 0,
+  }));
 }
 
 export function meta({}: Route.MetaArgs) {
@@ -112,12 +117,8 @@ export function meta({}: Route.MetaArgs) {
 }
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const courses = buildCourseQuery(null, null, CourseStatus.Published, "newest", 50, 0);
-  const featured = courses.slice(0, 3).map((course) => ({
-    ...course,
-    lessonCount: getLessonCountForCourse(course.id),
-  }));
-  const categories = getAllCategories();
+  const featuredCourses = getFeaturedCourses();
+  const totals = getCatalogTotals(featuredCourses.length);
   const users = getAllUsers();
   const currentUserId = await getCurrentUserId(request);
   const currentUser = currentUserId ? getUserById(currentUserId) : null;
@@ -125,9 +126,9 @@ export async function loader({ request }: Route.LoaderArgs) {
   const countryTierInfo = getCountryTierInfo(devCountry);
 
   return {
-    featuredCourses: featured,
-    totalCourses: courses.length,
-    totalCategories: categories.length,
+    featuredCourses,
+    totalCourses: totals?.totalCourses ?? 0,
+    totalCategories: totals?.totalCategories ?? 0,
     users: users.map((u) => ({ id: u.id, name: u.name, role: u.role })),
     currentUser: currentUser
       ? { id: currentUser.id, name: currentUser.name, role: currentUser.role }

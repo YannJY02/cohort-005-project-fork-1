@@ -34,8 +34,7 @@ export async function action({ request }: Route.ActionArgs) {
       eventType,
       positionSeconds,
     })
-    .returning()
-    .get();
+    .run();
 
   return { success: true };
 }

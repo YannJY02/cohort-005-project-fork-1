@@ -12,7 +12,7 @@
     "dev": "react-router dev",
     "start": "react-router-serve ./build/server/index.js",
     "request-logger": "tsx request-logger/proxy.ts",
-    "typecheck": "react-router typegen && tsc",
+    "typecheck": "react-router typegen && tsc --incremental --tsBuildInfoFile node_modules/.cache/cadence/typecheck.tsbuildinfo",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",

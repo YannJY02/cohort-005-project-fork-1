@@ -175,7 +175,7 @@ function getUserById(id: number) {
 
 function getLessonProgress(userId: number, lessonId: number) {
   return db
-    .select()
+    .select({ id: lessonProgress.id, status: lessonProgress.status })
     .from(lessonProgress)
     .where(
       and(
@@ -226,8 +226,7 @@ function markLessonComplete(userId: number, lessonId: number) {
         completedAt: new Date().toISOString(),
       })
       .where(eq(lessonProgress.id, existing.id))
-      .returning()
-      .get();
+      .run();
   }
 
   return db
@@ -238,8 +237,7 @@ function markLessonComplete(userId: number, lessonId: number) {
       status: LessonProgressStatus.Completed,
       completedAt: new Date().toISOString(),
     })
-    .returning()
-    .get();
+    .run();
 }
 
 function markLessonInProgress(userId: number, lessonId: number) {
@@ -253,8 +251,7 @@ function markLessonInProgress(userId: number, lessonId: number) {
       .update(lessonProgress)
       .set({ status: LessonProgressStatus.InProgress })
       .where(eq(lessonProgress.id, existing.id))
-      .returning()
-      .get();
+      .run();
   }
 
   return db
@@ -264,8 +261,7 @@ function markLessonInProgress(userId: number, lessonId: number) {
       lessonId,
       status: LessonProgressStatus.InProgress,
     })
-    .returning()
-    .get();
+    .run();
 }
 
 function getLastWatchPosition(userId: number, lessonId: number) {

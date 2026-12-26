@@ -272,7 +272,7 @@ function prepareQuestionInsert(quizId: number) {
       questionType: sql.placeholder("questionType"),
       position: sql.placeholder("position"),
     })
-    .returning()
+    .returning({ id: quizQuestions.id })
     .prepare();
 }
 
@@ -284,7 +284,6 @@ function prepareOptionInsert() {
       optionText: sql.placeholder("optionText"),
       isCorrect: sql.placeholder("isCorrect"),
     })
-    .returning()
     .prepare();
 }
 
@@ -459,7 +458,7 @@ export async function action({ params, request }: Route.ActionArgs) {
           createOption(question.id, optionText, opt.isCorrect);
         } else {
           optionInsert ??= prepareOptionInsert();
-          optionInsert.get({
+          optionInsert.run({
             questionId: question.id,
             optionText,
             isCorrect: opt.isCorrect,

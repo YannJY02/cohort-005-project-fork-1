@@ -79,6 +79,35 @@ it("counts lessons and duplicate enrollments independently for visible courses",
   }
 });
 
+it("counts lessons and enrollments for large IDs of both signs in one batch", () => {
+  const { course, user } = seedBaseData(db);
+  const largeId = Number(1000000000000000128n);
+  for (const id of [largeId, -largeId]) {
+    db.insert(courses)
+      .values({ ...course, id, slug: id > 0 ? "positive" : "negative" })
+      .run();
+    const { id: moduleId } = db
+      .insert(modules)
+      .values({ courseId: id, title: "Module", position: 1 })
+      .returning({ id: modules.id })
+      .get();
+    db.insert(lessons).values({ moduleId, title: "Lesson", position: 1 }).run();
+    db.insert(enrollments).values({ courseId: id, userId: user.id }).run();
+  }
+
+  const prepare = vi.spyOn(db.$client, "prepare");
+  const stats = getCourseListStats([course, { id: largeId }, { id: -largeId }]);
+  expect([...stats]).toEqual([
+    [course.id, { lessonCount: 0, enrollmentCount: 0 }],
+    [largeId, { lessonCount: 1, enrollmentCount: 1 }],
+    [-largeId, { lessonCount: 1, enrollmentCount: 1 }],
+  ]);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  for (const [query] of prepare.mock.calls) {
+    expect(query).toContain("json_each(?)");
+  }
+});
+
 it("uses two queries even with 1,100 courses and 1,050 modules in one course", () => {
   const { course } = seedBaseData(db);
   const others = db

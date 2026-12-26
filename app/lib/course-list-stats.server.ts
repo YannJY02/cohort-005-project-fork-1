@@ -26,6 +26,14 @@ function getSingleCourseStats(courseId: number) {
   `);
 }
 
+function serializeCourseIds(ids: number[]) {
+  // JSON.stringify can shorten a large Number to a different SQLite integer.
+  // Emit the exact integer a direct Number binding would compare against.
+  return ids.every(Number.isSafeInteger)
+    ? JSON.stringify(ids)
+    : `[${ids.map(BigInt).join(",")}]`;
+}
+
 export function getCourseListStats(visibleCourses: readonly { id: number }[]) {
   if (visibleCourses.length === 1) {
     const { id } = visibleCourses[0];
@@ -42,7 +50,7 @@ export function getCourseListStats(visibleCourses: readonly { id: number }[]) {
   const ids =
     courseIds.length <= 2
       ? courseIds
-      : sql`(select value from json_each(${JSON.stringify(courseIds)}))`;
+      : sql`(select value from json_each(${serializeCourseIds(courseIds)}))`;
 
   // Count each relation separately so a lesson never multiplies enrollments.
   const lessonCounts = db

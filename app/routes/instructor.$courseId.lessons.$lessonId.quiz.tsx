@@ -263,6 +263,31 @@ function createOption(
     .get();
 }
 
+function prepareQuestionInsert(quizId: number) {
+  return db
+    .insert(quizQuestions)
+    .values({
+      quizId,
+      questionText: sql.placeholder("questionText"),
+      questionType: sql.placeholder("questionType"),
+      position: sql.placeholder("position"),
+    })
+    .returning()
+    .prepare();
+}
+
+function prepareOptionInsert() {
+  return db
+    .insert(quizOptions)
+    .values({
+      questionId: sql.placeholder("questionId"),
+      optionText: sql.placeholder("optionText"),
+      isCorrect: sql.placeholder("isCorrect"),
+    })
+    .returning()
+    .prepare();
+}
+
 // ─── Meta ───
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -409,13 +434,37 @@ export async function action({ params, request }: Route.ActionArgs) {
       wizardData.passingScore / 100
     );
 
-    // Create questions and options
+    // Prepare each insert on first use. Replacements keep the original helpers.
+    let questionInsert: ReturnType<typeof prepareQuestionInsert> | undefined;
+    let optionInsert: ReturnType<typeof prepareOptionInsert> | undefined;
     for (let qi = 0; qi < wizardData.questions.length; qi++) {
       const q = wizardData.questions[qi];
-      const question = createQuestion(quiz.id, q.text.trim(), q.type, qi + 1);
+      const questionText = q.text.trim();
+      const position = qi + 1;
+      let question;
+      if (existingQuiz) {
+        question = createQuestion(quiz.id, questionText, q.type, position);
+      } else {
+        questionInsert ??= prepareQuestionInsert(quiz.id);
+        question = questionInsert.get({
+          questionText,
+          questionType: q.type,
+          position,
+        });
+      }
 
       for (const opt of q.options) {
-        createOption(question.id, opt.text.trim(), opt.isCorrect);
+        const optionText = opt.text.trim();
+        if (existingQuiz) {
+          createOption(question.id, optionText, opt.isCorrect);
+        } else {
+          optionInsert ??= prepareOptionInsert();
+          optionInsert.get({
+            questionId: question.id,
+            optionText,
+            isCorrect: opt.isCorrect,
+          });
+        }
       }
     }
 

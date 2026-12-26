@@ -9,7 +9,7 @@ import {
   lessons,
   enrollments,
 } from "~/db/schema";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import { getCurrentUserId } from "~/lib/session";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -57,13 +57,21 @@ function getCourseWithDetails(id: number) {
     .all();
 
   const moduleIds = courseModules.map((m) => m.id);
+  // JSON pays off from 10 IDs. Keep direct binds for unsafe integers and
+  // preserve SQLite's variable-limit error above 32,766 parameters.
+  const moduleIdValues =
+    moduleIds.length >= 10 &&
+    moduleIds.length <= 32_766 &&
+    moduleIds.every(Number.isSafeInteger)
+      ? sql`(select value from json_each(${JSON.stringify(moduleIds)}))`
+      : moduleIds;
 
   const courseLessons =
     moduleIds.length > 0
       ? db
           .select()
           .from(lessons)
-          .where(inArray(lessons.moduleId, moduleIds))
+          .where(inArray(lessons.moduleId, moduleIdValues))
           .orderBy(lessons.position)
           .all()
       : [];

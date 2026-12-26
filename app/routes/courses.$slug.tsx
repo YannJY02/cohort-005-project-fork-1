@@ -507,8 +507,11 @@ export function meta({ loaderData }: Route.MetaArgs) {
 }
 
 export async function loader({ params, request }: Route.LoaderArgs) {
-  const slug = params.slug;
-  const course = getCourseBySlug(slug);
+  const course = db
+    .select({ id: courses.id })
+    .from(courses)
+    .where(eq(courses.slug, params.slug))
+    .get();
 
   if (!course) {
     throw data("Course not found", { status: 404 });

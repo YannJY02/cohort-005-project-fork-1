@@ -43,11 +43,20 @@ beforeAll(() => {
 afterEach(() => vi.restoreAllMocks());
 afterAll(() => sqlite.close());
 
-async function submit(answers: number[]) {
+function submit(answers: number[]) {
+  return submitQuiz(1, Object.fromEntries(answers.map((id, i) => [i + 1, id])));
+}
+
+async function submitQuiz(quizId: number, answers: Record<string, number>) {
   const url = new URL("https://example.invalid/courses/course/lessons/1");
   const cookie = await setCurrentUserId(new Request(url), 1);
-  const body = new URLSearchParams({ intent: "submit-quiz", quizId: "1" });
-  answers.forEach((id, i) => body.append(`question-${i + 1}`, String(id)));
+  const body = new URLSearchParams({
+    intent: "submit-quiz",
+    quizId: String(quizId),
+  });
+  for (const [questionId, optionId] of Object.entries(answers)) {
+    body.append(`question-${questionId}`, String(optionId));
+  }
   const prepare = vi.spyOn(sqlite, "prepare");
   const result = await action({
     request: new Request(url, {
@@ -62,10 +71,38 @@ async function submit(answers: number[]) {
   });
   if (!("quizResult" in result)) throw new Error("Expected a quiz result");
   return {
+    quizResult: result.quizResult,
     results: result.quizResult.questionResults,
     reads: prepare.mock.calls.filter(([sql]) => sql.includes("quiz_options")),
   };
 }
+
+it("grades large IDs of both signs in one option read", async () => {
+  sqlite.exec(`
+    INSERT INTO quizzes (id, lesson_id, title, passing_score)
+      VALUES (2, 1, 'Large IDs', .75);
+    INSERT INTO quiz_questions (id, quiz_id, question_text, question_type, position) VALUES
+      (7, 2, 'A', 'multiple_choice', 1),
+      (1000000000000000128, 2, 'B', 'multiple_choice', 2),
+      (-1000000000000000128, 2, 'C', 'multiple_choice', 3);
+    INSERT INTO quiz_options (id, question_id, option_text, is_correct) VALUES
+      (71, 7, 'A', 1), (81, 1000000000000000128, 'B', 1),
+      (91, -1000000000000000128, 'C', 1);
+  `);
+  const { quizResult, reads } = await submitQuiz(2, {
+    7: 71,
+    "1000000000000000128": 81,
+    "-1000000000000000128": 91,
+  });
+  expect(quizResult).toMatchObject({ totalCorrect: 3, score: 1, passed: true });
+  expect(reads).toHaveLength(1);
+  expect(reads[0][0]).toContain("json_each");
+  expect(
+    sqlite
+      .prepare("SELECT score, passed FROM quiz_attempts WHERE id = ?")
+      .get(quizResult.attemptId)
+  ).toEqual({ score: 1, passed: 1 });
+});
 
 it("keeps the first correct ID, question order and type-specific boolean checks", async () => {
   // '0x1' decodes to true in Drizzle, but does not match SQLite's = 1.

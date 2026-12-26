@@ -531,7 +531,12 @@ function calculateGrade(score: any): any {
 function optionsForQuestions(ids: number[]) {
   // SQLite can compare one or two keys directly. Bind larger lists once.
   if (ids.length <= 2) return sql`${quizOptions.questionId} in ${ids}`;
-  return sql`${quizOptions.questionId} in (select value from json_each(${JSON.stringify(ids)}))`;
+  // JSON.stringify can shorten a large Number to a different SQLite integer.
+  // Emit the exact integer a direct Number binding would compare against.
+  const json = ids.every(Number.isSafeInteger)
+    ? JSON.stringify(ids)
+    : `[${ids.map(BigInt).join(",")}]`;
+  return sql`${quizOptions.questionId} in (select value from json_each(${json}))`;
 }
 
 function getCorrectOptionIds(

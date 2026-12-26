@@ -128,6 +128,43 @@ describe("home course catalog", () => {
     });
   });
 
+  it("matches rounded module keys once per featured course and keeps lesson keys exact", async () => {
+    const { course } = seedBaseData(db);
+    // Bind BigInts to seed exact SQLite integers before the loader runs.
+    const addModule = db.$client.prepare(`
+      INSERT INTO modules (id, course_id, title, position, created_at)
+      VALUES (?, ?, 'Module', 1, '2026')
+    `);
+    const addLesson = db.$client.prepare(`
+      INSERT INTO lessons (module_id, title, position, created_at)
+      VALUES (?, 'Lesson', 1, '2026')
+    `);
+    const exact = 1000000000000000128n;
+    const max = 9223372036854775807n;
+    for (const id of [1n, exact, exact + 1n, max]) {
+      addModule.run(id, course.id);
+      addLesson.run(id);
+    }
+    addLesson.run(exact);
+
+    // Both neighbors round to exact. The maximum rounds out of range.
+    expect((await loadHome()).featuredCourses).toMatchObject([
+      { id: course.id, lessonCount: 3 },
+    ]);
+
+    const other = db
+      .insert(courses)
+      .values({ ...course, id: undefined, slug: "other" })
+      .returning()
+      .get();
+    addModule.run(exact - 1n, other.id);
+    addLesson.run(exact - 1n);
+    expect((await loadHome()).featuredCourses).toMatchObject([
+      { id: course.id, lessonCount: 3 },
+      { id: other.id, lessonCount: 2 },
+    ]);
+  });
+
   it("counts lessons across 1,050 modules without exceeding SQLite's expression depth", async () => {
     const { course } = seedBaseData(db);
     db.insert(modules)

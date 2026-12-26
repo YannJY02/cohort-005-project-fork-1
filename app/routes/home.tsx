@@ -9,7 +9,7 @@ import { CourseImage } from "~/components/course-image";
 import { DevUI } from "~/components/dev-ui";
 import { getCurrentUserId, getDevCountry } from "~/lib/session";
 import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
-import { count, desc, eq, inArray } from "drizzle-orm";
+import { count, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import { courses, categories, users, modules, lessons } from "~/db/schema";
 
@@ -64,29 +64,33 @@ function getFeaturedCourses() {
 
   if (featured.length === 0) return [];
 
-  const ids = featured.map((course) => course.id);
-  // Keep the module IDs in SQLite, including for courses with thousands of modules.
-  const featuredModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(inArray(modules.courseId, ids));
+  // Match the original JS Number binding without reading module IDs into JS.
+  // Round only the lookup key, never the stored lesson foreign key.
+  const moduleKey = sql`cast(${modules.id} as real)`;
 
   if (featured.length === 1) {
-    const result = db
-      .select({ lessonCount: count() })
-      .from(lessons)
-      .where(inArray(lessons.moduleId, featuredModules))
-      .get();
+    const result = db.get<{ lessonCount: number }>(sql`
+      select count(*) as lessonCount from ${lessons}
+      where ${lessons.moduleId} in (
+        select ${moduleKey} from ${modules}
+        where ${modules.courseId} = ${featured[0].id}
+      )
+    `);
     return [{ ...featured[0], lessonCount: result?.lessonCount ?? 0 }];
   }
 
-  const counts = db
-    .select({ courseId: modules.courseId, lessonCount: count() })
-    .from(lessons)
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(inArray(lessons.moduleId, featuredModules))
-    .groupBy(modules.courseId)
-    .all();
+  // As with IN, a lesson matches at most once per course even if keys collide.
+  const ids = featured.map((course) => course.id);
+  const counts = db.all<{ courseId: number; lessonCount: number }>(sql`
+    select keys.courseId, count(*) as lessonCount
+    from ${lessons}
+    inner join (
+      select distinct ${modules.courseId} as courseId, ${moduleKey} as moduleKey
+      from ${modules}
+      where ${inArray(modules.courseId, ids)}
+    ) as keys on ${lessons.moduleId} = keys.moduleKey
+    group by keys.courseId
+  `);
 
   return featured.map((course) => ({
     ...course,

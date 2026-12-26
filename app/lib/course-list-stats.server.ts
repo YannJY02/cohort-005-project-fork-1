@@ -1,21 +1,25 @@
-import { count, eq, inArray, sql } from "drizzle-orm";
+import { count, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import { enrollments, lessons, modules } from "~/db/schema";
 
 type CourseStats = { lessonCount: number; enrollmentCount: number };
 
+// Match reading a module ID as a JS Number and binding it back to SQLite.
+// Only the lookup key rounds. The stored lesson foreign key stays exact.
+const moduleKey = sql<number>`cast(${modules.id} as real)`;
+
 // Without an index on lessons.module_id, avoid joining every unrelated lesson
 // to its module when just one course is visible.
 function getSingleCourseStats(courseId: number) {
-  const moduleIds = sql`
-    select ${modules.id} from ${modules} where ${modules.courseId} = ${courseId}
-  `;
+  const courseModules = sql`from ${modules} where ${modules.courseId} = ${courseId}`;
   // SQLite can compare one or two IDs directly. Keep larger lists in SQLite.
-  const firstModules = db.all<{ id: number }>(sql`${moduleIds} limit 3`);
+  const firstModules = db.all<{ id: number }>(sql`
+    select ${modules.id} ${courseModules} limit 3
+  `);
   const ids =
     firstModules.length < 3
       ? firstModules.map(({ id }) => id)
-      : sql`(${moduleIds})`;
+      : sql`(select ${moduleKey} ${courseModules})`;
 
   return db.get<CourseStats>(sql`
     select
@@ -52,14 +56,33 @@ export function getCourseListStats(visibleCourses: readonly { id: number }[]) {
       ? courseIds
       : sql`(select value from json_each(${serializeCourseIds(courseIds)}))`;
 
-  // Count each relation separately so a lesson never multiplies enrollments.
-  const lessonCounts = db
-    .select({ courseId: modules.courseId, total: count() })
-    .from(lessons)
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(inArray(modules.courseId, ids))
-    .groupBy(modules.courseId)
-    .all();
+  // Unsafe IDs never round into the safe range. Keep the primary-key join
+  // for ordinary IDs and deduplicate only the rounded keys within each course.
+  // CROSS JOIN makes SQLite visit those keys first, skipping the second
+  // lesson scan when there are none.
+  const min = Number.MIN_SAFE_INTEGER;
+  const max = Number.MAX_SAFE_INTEGER;
+  const lessonCounts = db.all<{ courseId: number; total: number }>(sql`
+    select courseId, count(*) as total
+    from (
+      select ${modules.courseId} as courseId
+      from ${lessons}
+      inner join ${modules} on ${lessons.moduleId} = ${modules.id}
+      where ${lessons.moduleId} between ${min} and ${max}
+
+      union all
+
+      select keys.courseId
+      from (
+        select distinct ${modules.courseId} as courseId, ${moduleKey} as moduleId
+        from ${modules}
+        where ${modules.id} < ${min} or ${modules.id} > ${max}
+      ) as keys
+      cross join ${lessons} on ${lessons.moduleId} = keys.moduleId
+    )
+    where ${inArray(sql`courseId`, ids)}
+    group by courseId
+  `);
 
   const enrollmentCounts = db
     .select({ courseId: enrollments.courseId, total: count() })

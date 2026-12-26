@@ -108,6 +108,43 @@ it("counts lessons and enrollments for large IDs of both signs in one batch", ()
   }
 });
 
+it("matches Number-bound module IDs once per course and keeps lesson keys exact", () => {
+  const { course } = seedBaseData(db);
+  const other = db
+    .insert(courses)
+    .values({ ...course, id: undefined, slug: "other" })
+    .returning()
+    .get();
+
+  // Seed exact SQLite integers before any conversion to JS Number.
+  const addModule = db.$client.prepare(`
+    insert into modules (id, course_id, title, position, created_at)
+    values (?, ?, 'Module', 1, '2026')
+  `);
+  const addLesson = db.$client.prepare(`
+    insert into lessons (module_id, title, position, created_at)
+    values (?, 'Lesson', 1, '2026')
+  `);
+  const exact = 1000000000000000128n;
+  const max = 9223372036854775807n;
+  for (const id of [1n, exact, exact + 1n, max]) {
+    addModule.run(id, course.id);
+    addLesson.run(id);
+  }
+  addLesson.run(exact);
+  addModule.run(exact - 1n, other.id);
+  addLesson.run(exact - 1n);
+
+  // Both neighbors round to exact, and max rounds outside the signed integer
+  // range. Both courses match the two lessons on exact. Only one also has 1n.
+  const batch = getCourseListStats([course, other]);
+  for (const [visible, expected] of [[course, 3], [other, 2]] as const) {
+    const single = getCourseListStats([visible]);
+    expect(single.get(visible.id)?.lessonCount).toBe(expected);
+    expect(batch.get(visible.id)?.lessonCount).toBe(expected);
+  }
+});
+
 it("uses two queries even with 1,100 courses and 1,050 modules in one course", () => {
   const { course } = seedBaseData(db);
   const others = db

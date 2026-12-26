@@ -82,12 +82,7 @@ function updateLesson(
     return getLessonById(id);
   }
 
-  return db
-    .update(lessons)
-    .set(updates)
-    .where(eq(lessons.id, id))
-    .returning()
-    .get();
+  return db.update(lessons).set(updates).where(eq(lessons.id, id)).run();
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {

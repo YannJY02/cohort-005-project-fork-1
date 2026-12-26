@@ -535,7 +535,7 @@ function optionsForQuestions(ids: number[]) {
 }
 
 function getCorrectOptionIds(
-  questions: (typeof quizQuestions.$inferSelect)[],
+  questions: Pick<typeof quizQuestions.$inferSelect, "id" | "questionType">[],
   selectedAnswers: Record<number, number>
 ) {
   const multipleChoice: number[] = [];
@@ -596,14 +596,21 @@ function getCorrectOptionIds(
 
 function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
   try {
-    const quiz = db.select().from(quizzes).where(eq(quizzes.id, quizId)).get();
+    const quiz = db
+      .select({ id: quizzes.id })
+      .from(quizzes)
+      .where(eq(quizzes.id, quizId))
+      .get();
     if (!quiz) {
       console.log("quiz not found");
       return null;
     }
 
     const questions = db
-      .select()
+      .select({
+        id: quizQuestions.id,
+        questionType: quizQuestions.questionType,
+      })
       .from(quizQuestions)
       .where(eq(quizQuestions.quizId, quizId))
       .orderBy(quizQuestions.position)
@@ -653,7 +660,7 @@ function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
         score: scoreValue,
         passed,
       })
-      .returning()
+      .returning({ id: quizAttempts.id })
       .get();
 
     for (const result of questionResults) {

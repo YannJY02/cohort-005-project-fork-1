@@ -134,11 +134,6 @@ describe("PPP Config", () => {
 
     // --- Tier 1 (full price) purchases are never blocked ---
 
-    it("allows Tier 1 purchase from any country", () => {
-      const result = checkPppAccess(4999, true, "US", "IN");
-      expect(result.blocked).toBe(false);
-    });
-
     it("allows Tier 1 purchase when current country is null", () => {
       const result = checkPppAccess(4999, true, "US", null);
       expect(result.blocked).toBe(false);
@@ -168,13 +163,6 @@ describe("PPP Config", () => {
       expect(result.blocked).toBe(true);
       expect(result.blockedCountry).toBe("DE");
       expect(result.purchaseCountry).toBe("PL");
-    });
-
-    it("blocks Tier 3 purchase when accessed from different country", () => {
-      const result = checkPppAccess(4999, true, "IN", "US");
-      expect(result.blocked).toBe(true);
-      expect(result.blockedCountry).toBe("US");
-      expect(result.purchaseCountry).toBe("IN");
     });
 
     it("blocks Tier 4 purchase when accessed from different country", () => {

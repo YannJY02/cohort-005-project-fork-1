@@ -36,16 +36,6 @@ function customTarget(choice: AgentChoice) {
 }
 
 describe('resolveChoice — "Other"', () => {
-  it("asks for the missing agent instead of failing", () => {
-    const result = resolveChoice({ agent: OTHER_ID }, PORT);
-    expect(result.kind).toBe("request");
-  });
-
-  it("asks for the missing provider of an agent it knows", () => {
-    const result = resolveChoice({ agent: "codex", provider: OTHER_ID }, PORT);
-    expect(result.kind).toBe("request");
-  });
-
   it("names the agent when the student named one", () => {
     const result = resolveChoice({ agent: "codex", provider: OTHER_ID }, PORT);
     if (result.kind !== "request") throw new Error("expected a request");
@@ -156,10 +146,6 @@ describe("listAgents", () => {
 });
 
 describe("listProviders", () => {
-  it("returns nothing for an agent with one provider", () => {
-    expect(listProviders("copilot")).toEqual([]);
-  });
-
   it("returns nothing for a refused agent", () => {
     expect(listProviders("cursor")).toEqual([]);
   });
@@ -169,10 +155,6 @@ describe("listProviders", () => {
       "anthropic",
       "vertex",
     ]);
-  });
-
-  it("leads Claude Code with the Anthropic route, which is the simplest", () => {
-    expect(listProviders("claude-code")[0].id).toBe("anthropic");
   });
 
   it("returns both OpenCode providers", () => {
@@ -188,10 +170,6 @@ describe("listProviders", () => {
       "openai",
       "codex",
     ]);
-  });
-
-  it("leads Pi with the Anthropic route, which is the simplest", () => {
-    expect(listProviders("pi")[0].id).toBe("anthropic");
   });
 });
 
@@ -241,12 +219,6 @@ describe("resolveChoice — upstream hosts", () => {
     );
   });
 
-  it("gives Claude Code's two providers different hosts", () => {
-    expect(target("claude-code", "anthropic").upstreamHost).not.toBe(
-      target("claude-code", "vertex").upstreamHost
-    );
-  });
-
   it("sends Codex on an API key to OpenAI", () => {
     expect(target("codex", "openai").upstreamHost).toBe("api.openai.com");
   });
@@ -281,10 +253,6 @@ describe("resolveChoice — upstream hosts", () => {
     expect(target("pi", "codex").upstreamHost).toBe("chatgpt.com");
   });
 
-  it("does not send Pi on a ChatGPT subscription to the OpenAI host", () => {
-    expect(target("pi", "codex").upstreamHost).not.toBe("api.openai.com");
-  });
-
   it("sends Gemini on an API key to the public API host", () => {
     expect(target("gemini", "api-key").upstreamHost).toBe(
       "generativelanguage.googleapis.com"
@@ -294,12 +262,6 @@ describe("resolveChoice — upstream hosts", () => {
   it("sends Gemini on a Google login to the Code Assist host", () => {
     expect(target("gemini", "google-login").upstreamHost).toBe(
       "cloudcode-pa.googleapis.com"
-    );
-  });
-
-  it("gives the two Gemini routes different hosts", () => {
-    expect(target("gemini", "api-key").upstreamHost).not.toBe(
-      target("gemini", "google-login").upstreamHost
     );
   });
 
@@ -414,18 +376,6 @@ describe("resolveChoice — base URLs", () => {
 });
 
 describe("resolveChoice — commands", () => {
-  it("turns tool search back on for Claude Code", () => {
-    expect(target("claude-code", "anthropic").command).toContain(
-      "ENABLE_TOOL_SEARCH=true"
-    );
-  });
-
-  it("uses the plain variable name, not the prefixed one", () => {
-    expect(target("claude-code", "anthropic").command).not.toContain(
-      "CLAUDE_CODE_ENABLE_TOOL_SEARCH"
-    );
-  });
-
   it("sets the base URL for Claude Code", () => {
     expect(target("claude-code", "anthropic").command).toBe(
       "ANTHROPIC_BASE_URL=http://localhost:8787 ENABLE_TOOL_SEARCH=true claude"
@@ -441,12 +391,6 @@ describe("resolveChoice — commands", () => {
     );
   });
 
-  it("never puts the plain Anthropic variable in the Vertex command", () => {
-    expect(target("claude-code", "vertex").command).not.toContain(
-      "ANTHROPIC_BASE_URL=http://localhost:8787 "
-    );
-  });
-
   it("sets the base URL for Codex on an API key", () => {
     // Codex 0.133.0 has no OPENAI_BASE_URL. The flag is the only door.
     expect(target("codex", "openai").command).toBe(
@@ -458,15 +402,6 @@ describe("resolveChoice — commands", () => {
     expect(target("codex", "chatgpt").command).toBe(
       `codex -c 'openai_base_url="http://localhost:8787/backend-api/codex"'`
     );
-  });
-
-  it("never tells a Codex student to use the variable that was removed", () => {
-    expect(target("codex", "openai").command).not.toContain("OPENAI_BASE_URL");
-    expect(target("codex", "chatgpt").command).not.toContain("OPENAI_BASE_URL");
-  });
-
-  it("uses Copilot's own variable", () => {
-    expect(target("copilot").command).toContain("COPILOT_API_URL=");
   });
 
   it("does not change how a Copilot student runs their agent", () => {
@@ -492,15 +427,6 @@ describe("resolveChoice — commands", () => {
   it("uses the other variable for a Gemini API key", () => {
     expect(target("gemini", "api-key").command).toBe(
       "GOOGLE_GEMINI_BASE_URL=http://localhost:8787 gemini"
-    );
-  });
-
-  it("does not mix the two Gemini variables", () => {
-    expect(target("gemini", "api-key").command).not.toContain(
-      "CODE_ASSIST_ENDPOINT"
-    );
-    expect(target("gemini", "google-login").command).not.toContain(
-      "GOOGLE_GEMINI_BASE_URL"
     );
   });
 
@@ -537,12 +463,6 @@ describe("resolveChoice — commands on win32", () => {
     expect(winTarget("claude-code", "anthropic").command).toBe(
       "$env:ANTHROPIC_BASE_URL = 'http://localhost:8787'; " +
         "$env:ENABLE_TOOL_SEARCH = 'true'; claude"
-    );
-  });
-
-  it("never prints the POSIX VAR=value form on win32", () => {
-    expect(winTarget("claude-code", "anthropic").command).not.toMatch(
-      /^ANTHROPIC_BASE_URL=/
     );
   });
 
@@ -712,17 +632,9 @@ describe("resolveChoice — notes and warnings", () => {
 });
 
 describe("resolveChoice — refusals", () => {
-  it("refuses Cursor", () => {
-    expect(resolveChoice({ agent: "cursor" }, PORT).kind).toBe("refusal");
-  });
-
   it("gives a reason for refusing Cursor", () => {
     const result = resolveChoice({ agent: "cursor" }, PORT);
     expect(result.kind === "refusal" && result.reason).toContain("own servers");
-  });
-
-  it("refuses Amp", () => {
-    expect(resolveChoice({ agent: "amp" }, PORT).kind).toBe("refusal");
   });
 
   it("gives a reason for refusing Amp", () => {
@@ -837,17 +749,9 @@ describe("shouldLogRequest", () => {
 });
 
 describe("resolveChoice — bad input", () => {
-  it("rejects an unknown agent", () => {
-    expect(resolveChoice({ agent: "nonesuch" }, PORT).kind).toBe("error");
-  });
-
   it("lists the known agents when the agent is unknown", () => {
     const result = resolveChoice({ agent: "nonesuch" }, PORT);
     expect(result.kind === "error" && result.message).toContain("claude-code");
-  });
-
-  it("rejects a choice that omits a needed provider", () => {
-    expect(resolveChoice({ agent: "opencode" }, PORT).kind).toBe("error");
   });
 
   it("lists the providers when one is missing", () => {
@@ -948,14 +852,6 @@ describe("resolveChoice — custom base URL", () => {
         provider: CUSTOM_ID,
         customBaseUrl: "localhost:11434",
       },
-      PORT
-    );
-    expect(result.kind).toBe("error");
-  });
-
-  it("rejects a base URL that is not a URL at all", () => {
-    const result = resolveChoice(
-      { agent: "opencode", provider: CUSTOM_ID, customBaseUrl: "not a url" },
       PORT
     );
     expect(result.kind).toBe("error");

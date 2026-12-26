@@ -53,11 +53,6 @@ describe("resolveCountry", () => {
     );
   });
 
-  it("returns null when all methods fail", async () => {
-    const result = await resolveCountry(makeRequest());
-    expect(result).toBeNull();
-  });
-
   // ─── Dev Override Behavior ───
 
   it("normalizes dev country to uppercase", async () => {

@@ -320,7 +320,11 @@ function moveLessonToModule(
   targetModuleId: number,
   targetPosition: number
 ) {
-  const lesson = getLessonById(lessonId);
+  const lesson = db
+    .select({ moduleId: lessons.moduleId, position: lessons.position })
+    .from(lessons)
+    .where(eq(lessons.id, lessonId))
+    .get();
   if (!lesson) return null;
 
   const sourceModuleId = lesson.moduleId;
@@ -348,12 +352,10 @@ function moveLessonToModule(
     .run();
 
   // 3. Move the lesson to the target module at the target position
-  return db
-    .update(lessons)
+  db.update(lessons)
     .set({ moduleId: targetModuleId, position: targetPosition })
     .where(eq(lessons.id, lessonId))
-    .returning()
-    .get();
+    .run();
 }
 
 function getEnrollmentCountForCourse(courseId: number) {

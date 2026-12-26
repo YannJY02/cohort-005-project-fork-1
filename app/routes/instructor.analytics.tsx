@@ -573,7 +573,7 @@ function getCourseDropOff(courseId: number): CourseFunnel {
   // Enrolment is joined rather than filtered afterwards, so somebody working
   // through a course they never enrolled in cannot inflate a bar past the
   // denominator underneath it.
-  const touched = db
+  const touchedQuery = db
     .selectDistinct({
       userId: lessonProgress.userId,
       lessonId: lessonProgress.lessonId,
@@ -591,17 +591,15 @@ function getCourseDropOff(courseId: number): CourseFunnel {
         inArray(lessonProgress.lessonId, courseLessonIds(courseId)),
         inArray(lessonProgress.status, REACHED_STATUSES)
       )
-    )
-    .all();
-
-  const furthest = new Map<number, number>();
-  for (const row of touched) {
-    const position = positionOf.get(row.lessonId);
-    if (position === undefined) continue;
-    furthest.set(
-      row.userId,
-      Math.max(furthest.get(row.userId) ?? -1, position)
     );
+
+  // Read IDs in select order to avoid an object per student/lesson pair.
+  const touched = db.values<[userId: number, lessonId: number]>(touchedQuery);
+  const furthest = new Map<number, number>();
+  for (const [userId, lessonId] of touched) {
+    const position = positionOf.get(lessonId);
+    if (position === undefined) continue;
+    furthest.set(userId, Math.max(furthest.get(userId) ?? -1, position));
   }
 
   // Counted backwards from the end: everyone who stopped at a later lesson

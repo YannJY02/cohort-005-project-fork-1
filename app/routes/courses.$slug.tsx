@@ -59,7 +59,11 @@ import { MAX_RATING, MIN_RATING } from "~/lib/ratings";
 import { StarRating, StarRatingInput } from "~/components/star-rating";
 
 function getCourseBySlug(slug: string) {
-  return db.select().from(courses).where(eq(courses.slug, slug)).get();
+  return db
+    .select({ id: courses.id })
+    .from(courses)
+    .where(eq(courses.slug, slug))
+    .get();
 }
 
 function getCourseWithDetails(id: number) {

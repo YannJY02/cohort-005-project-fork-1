@@ -18,10 +18,10 @@ import {
 } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
-import { CourseStatus, UserRole } from "~/db/schema";
+import { CourseStatus, UserRole, courses, users } from "~/db/schema";
 import { db } from "~/db";
-import { users, courses, modules, lessons, enrollments } from "~/db/schema";
-import { eq, or, sql } from "drizzle-orm";
+import { getCourseListStats } from "~/lib/course-list-stats.server";
+import { eq } from "drizzle-orm";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -29,38 +29,19 @@ function getUserById(id: number) {
 
 function getCoursesByInstructor(instructorId: number) {
   return db
-    .select()
+    .select({
+      id: courses.id,
+      title: courses.title,
+      slug: courses.slug,
+      description: courses.description,
+      status: courses.status,
+      coverImageUrl: courses.coverImageUrl,
+      createdAt: courses.createdAt,
+      updatedAt: courses.updatedAt,
+    })
     .from(courses)
     .where(eq(courses.instructorId, instructorId))
     .all();
-}
-
-function getLessonCountForCourse(courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return 0;
-
-  const count = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .get();
-
-  return count?.count ?? 0;
-}
-
-function getEnrollmentCountForCourse(courseId: number) {
-  const result = db
-    .select({ count: sql<number>`count(*)` })
-    .from(enrollments)
-    .where(eq(enrollments.courseId, courseId))
-    .get();
-
-  return result?.count ?? 0;
 }
 
 export function meta() {
@@ -88,24 +69,15 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 
   const instructorCourses = getCoursesByInstructor(currentUserId);
-
-  const coursesWithStats = instructorCourses.map((course) => {
-    const lessonCount = getLessonCountForCourse(course.id);
-    const enrollmentCount = getEnrollmentCountForCourse(course.id);
-
-    return {
-      id: course.id,
-      title: course.title,
-      slug: course.slug,
-      description: course.description,
-      status: course.status,
-      coverImageUrl: course.coverImageUrl,
-      lessonCount,
-      enrollmentCount,
-      createdAt: course.createdAt,
-      updatedAt: course.updatedAt,
-    };
-  });
+  const stats = getCourseListStats(instructorCourses);
+  const coursesWithStats = instructorCourses.map(
+    ({ createdAt, updatedAt, ...course }) => ({
+      ...course,
+      ...stats.get(course.id)!,
+      createdAt,
+      updatedAt,
+    })
+  );
 
   return { courses: coursesWithStats };
 }

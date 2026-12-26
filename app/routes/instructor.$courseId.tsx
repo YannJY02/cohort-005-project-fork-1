@@ -240,11 +240,19 @@ function deleteModule(id: number) {
 }
 
 function reorderModules(courseId: number, moduleIds: number[]) {
+  let updatePosition;
   for (let i = 0; i < moduleIds.length; i++) {
-    db.update(modules)
-      .set({ position: i + 1 })
-      .where(and(eq(modules.id, moduleIds[i]), eq(modules.courseId, courseId)))
-      .run();
+    updatePosition ??= db
+      .update(modules)
+      .set({ position: sql`${sql.placeholder("position")}` })
+      .where(
+        and(
+          eq(modules.id, sql.placeholder("id")),
+          eq(modules.courseId, courseId)
+        )
+      )
+      .prepare();
+    updatePosition.run({ position: i + 1, id: moduleIds[i] });
   }
   return getModulesByCourse(courseId);
 }
@@ -306,11 +314,19 @@ function deleteLesson(id: number) {
 }
 
 function reorderLessons(moduleId: number, lessonIds: number[]) {
+  let updatePosition;
   for (let i = 0; i < lessonIds.length; i++) {
-    db.update(lessons)
-      .set({ position: i + 1 })
-      .where(and(eq(lessons.id, lessonIds[i]), eq(lessons.moduleId, moduleId)))
-      .run();
+    updatePosition ??= db
+      .update(lessons)
+      .set({ position: sql`${sql.placeholder("position")}` })
+      .where(
+        and(
+          eq(lessons.id, sql.placeholder("id")),
+          eq(lessons.moduleId, moduleId)
+        )
+      )
+      .prepare();
+    updatePosition.run({ position: i + 1, id: lessonIds[i] });
   }
   return getLessonsByModule(moduleId);
 }

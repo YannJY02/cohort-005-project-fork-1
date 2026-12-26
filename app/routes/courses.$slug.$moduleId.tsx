@@ -3,16 +3,14 @@ import type { Route } from "./+types/courses.$slug.$moduleId";
 import { getCurrentUserId } from "~/lib/session";
 import { db } from "~/db";
 import {
-  categories,
-  courses,
   enrollments,
   lessonProgress,
   lessons,
   modules,
-  users,
   LessonProgressStatus,
 } from "~/db/schema";
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import { getModuleCourse, getModuleWithLessons } from "~/lib/module-page.server";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -36,84 +34,9 @@ const paramsSchema = z.object({
   moduleId: z.coerce.number().int(),
 });
 
-function getCourseBySlug(slug: string) {
-  return db.select().from(courses).where(eq(courses.slug, slug)).get();
-}
-
-function getCourseWithDetails(id: number) {
-  const course = db
-    .select({
-      id: courses.id,
-      title: courses.title,
-      slug: courses.slug,
-      description: courses.description,
-      salesCopy: courses.salesCopy,
-      instructorId: courses.instructorId,
-      categoryId: courses.categoryId,
-      status: courses.status,
-      coverImageUrl: courses.coverImageUrl,
-      price: courses.price,
-      pppEnabled: courses.pppEnabled,
-      createdAt: courses.createdAt,
-      updatedAt: courses.updatedAt,
-      instructorName: users.name,
-      instructorAvatarUrl: users.avatarUrl,
-      instructorBio: users.bio,
-      categoryName: categories.name,
-    })
-    .from(courses)
-    .innerJoin(users, eq(courses.instructorId, users.id))
-    .innerJoin(categories, eq(courses.categoryId, categories.id))
-    .where(eq(courses.id, id))
-    .get();
-
-  if (!course) return null;
-
-  const courseModules = db
-    .select()
-    .from(modules)
-    .where(eq(modules.courseId, id))
-    .orderBy(modules.position)
-    .all();
-
-  const moduleIds = courseModules.map((m) => m.id);
-
-  const courseLessons =
-    moduleIds.length > 0
-      ? db
-          .select()
-          .from(lessons)
-          .where(or(...moduleIds.map((mid) => eq(lessons.moduleId, mid)))!)
-          .orderBy(lessons.position)
-          .all()
-      : [];
-
-  return {
-    ...course,
-    modules: courseModules.map((mod) => ({
-      ...mod,
-      lessons: courseLessons.filter((l) => l.moduleId === mod.id),
-    })),
-  };
-}
-
-function getModuleWithLessons(id: number) {
-  const mod = db.select().from(modules).where(eq(modules.id, id)).get();
-  if (!mod) return null;
-
-  const moduleLessons = db
-    .select()
-    .from(lessons)
-    .where(eq(lessons.moduleId, id))
-    .orderBy(lessons.position)
-    .all();
-
-  return { ...mod, lessons: moduleLessons };
-}
-
 function isUserEnrolled(userId: number, courseId: number) {
   const existing = db
-    .select()
+    .select({ id: enrollments.id })
     .from(enrollments)
     .where(
       and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId))
@@ -124,31 +47,23 @@ function isUserEnrolled(userId: number, courseId: number) {
 }
 
 function getLessonProgressForCourse(userId: number, courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
+  const courseLessonIds = db
     .select({ id: lessons.id })
     .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  if (courseLessons.length === 0) return [];
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId));
 
   return db
-    .select()
+    .select({ lessonId: lessonProgress.lessonId, status: lessonProgress.status })
     .from(lessonProgress)
     .where(
       and(
         eq(lessonProgress.userId, userId),
-        or(...courseLessons.map((l) => eq(lessonProgress.lessonId, l.id)))!
+        inArray(lessonProgress.lessonId, courseLessonIds)
       )
     )
+    // The last record for each lesson wins when the loader builds the map.
+    .orderBy(lessonProgress.lessonId, lessonProgress.id)
     .all();
 }
 
@@ -166,13 +81,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const { slug, moduleId } = parsed.data;
 
-  const course = getCourseBySlug(slug);
+  const course = getModuleCourse({ slug });
   if (!course) {
-    throw data("Course not found", { status: 404 });
-  }
-
-  const courseWithDetails = getCourseWithDetails(course.id);
-  if (!courseWithDetails) {
     throw data("Course not found", { status: 404 });
   }
 
@@ -219,14 +129,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   );
 
   return {
-    course: {
-      id: courseWithDetails.id,
-      title: courseWithDetails.title,
-      slug: courseWithDetails.slug,
-      instructorName: courseWithDetails.instructorName,
-      instructorAvatarUrl: courseWithDetails.instructorAvatarUrl,
-      instructorBio: courseWithDetails.instructorBio,
-    },
+    course,
     module: moduleWithLessons,
     enrolled,
     lessonProgressMap,

@@ -1,16 +1,10 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/instructor.$courseId.modules.$moduleId";
 import { getCurrentUserId } from "~/lib/session";
-import {
-  UserRole,
-  users,
-  courses,
-  categories,
-  modules,
-  lessons,
-} from "~/db/schema";
+import { UserRole, users, courses } from "~/db/schema";
+import { getModuleCourse, getModuleWithLessons } from "~/lib/module-page.server";
 import { db } from "~/db";
-import { eq, or } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Card, CardContent } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -35,82 +29,19 @@ const paramsSchema = z.object({
 });
 
 function getUserById(id: number) {
-  return db.select().from(users).where(eq(users.id, id)).get();
+  return db
+    .select({ role: users.role })
+    .from(users)
+    .where(eq(users.id, id))
+    .get();
 }
 
 function getCourseById(id: number) {
-  return db.select().from(courses).where(eq(courses.id, id)).get();
-}
-
-function getCourseWithDetails(id: number) {
-  const course = db
-    .select({
-      id: courses.id,
-      title: courses.title,
-      slug: courses.slug,
-      description: courses.description,
-      salesCopy: courses.salesCopy,
-      instructorId: courses.instructorId,
-      categoryId: courses.categoryId,
-      status: courses.status,
-      coverImageUrl: courses.coverImageUrl,
-      price: courses.price,
-      pppEnabled: courses.pppEnabled,
-      createdAt: courses.createdAt,
-      updatedAt: courses.updatedAt,
-      instructorName: users.name,
-      instructorAvatarUrl: users.avatarUrl,
-      instructorBio: users.bio,
-      categoryName: categories.name,
-    })
+  return db
+    .select({ instructorId: courses.instructorId })
     .from(courses)
-    .innerJoin(users, eq(courses.instructorId, users.id))
-    .innerJoin(categories, eq(courses.categoryId, categories.id))
     .where(eq(courses.id, id))
     .get();
-
-  if (!course) return null;
-
-  const courseModules = db
-    .select()
-    .from(modules)
-    .where(eq(modules.courseId, id))
-    .orderBy(modules.position)
-    .all();
-
-  const moduleIds = courseModules.map((m) => m.id);
-
-  const courseLessons =
-    moduleIds.length > 0
-      ? db
-          .select()
-          .from(lessons)
-          .where(or(...moduleIds.map((mid) => eq(lessons.moduleId, mid)))!)
-          .orderBy(lessons.position)
-          .all()
-      : [];
-
-  return {
-    ...course,
-    modules: courseModules.map((mod) => ({
-      ...mod,
-      lessons: courseLessons.filter((l) => l.moduleId === mod.id),
-    })),
-  };
-}
-
-function getModuleWithLessons(id: number) {
-  const mod = db.select().from(modules).where(eq(modules.id, id)).get();
-  if (!mod) return null;
-
-  const moduleLessons = db
-    .select()
-    .from(lessons)
-    .where(eq(lessons.moduleId, id))
-    .orderBy(lessons.position)
-    .all();
-
-  return { ...mod, lessons: moduleLessons };
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -155,7 +86,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("You can only view your own courses.", { status: 403 });
   }
 
-  const courseWithDetails = getCourseWithDetails(courseId);
+  const courseWithDetails = getModuleCourse({ id: courseId });
   if (!courseWithDetails) {
     throw data("Course not found.", { status: 404 });
   }
@@ -176,14 +107,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   );
 
   return {
-    course: {
-      id: courseWithDetails.id,
-      title: courseWithDetails.title,
-      slug: courseWithDetails.slug,
-      instructorName: courseWithDetails.instructorName,
-      instructorAvatarUrl: courseWithDetails.instructorAvatarUrl,
-      instructorBio: courseWithDetails.instructorBio,
-    },
+    course: courseWithDetails,
     module: moduleWithLessons,
     totalLessons,
     totalDuration,

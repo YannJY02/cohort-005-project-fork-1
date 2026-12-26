@@ -17,7 +17,11 @@ import { PartyPopper, MessageCircle, PlayCircle } from "lucide-react";
 import { data } from "react-router";
 
 function getCourseBySlug(slug: string) {
-  return db.select().from(courses).where(eq(courses.slug, slug)).get();
+  return db
+    .select({ id: courses.id })
+    .from(courses)
+    .where(eq(courses.slug, slug))
+    .get();
 }
 
 function getCourseWithDetails(id: number) {

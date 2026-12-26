@@ -3,6 +3,7 @@ import { Link, useFetcher, useNavigate } from "react-router";
 import { toast } from "sonner";
 import type { Route } from "./+types/instructor.$courseId.lessons.$lessonId.quiz";
 import { getCurrentUserId } from "~/lib/session";
+import { getInstructorQuizQuestions } from "~/lib/quiz-questions.server";
 import {
   UserRole,
   QuestionType,
@@ -144,29 +145,6 @@ function getQuestionsByQuiz(quizId: number) {
     .where(eq(quizQuestions.quizId, quizId))
     .orderBy(quizQuestions.position)
     .all();
-}
-
-function getQuizWithQuestions(quizId: number) {
-  const quiz = getQuizById(quizId);
-  if (!quiz) return null;
-
-  const questions = db
-    .select()
-    .from(quizQuestions)
-    .where(eq(quizQuestions.quizId, quizId))
-    .orderBy(quizQuestions.position)
-    .all();
-
-  const questionsWithOptions = questions.map((question) => {
-    const options = db
-      .select()
-      .from(quizOptions)
-      .where(eq(quizOptions.questionId, question.id))
-      .all();
-    return { ...question, options };
-  });
-
-  return { ...quiz, questions: questionsWithOptions };
 }
 
 function createQuiz(lessonId: number, title: string, passingScore: number) {
@@ -324,9 +302,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   // Load existing quiz if present
-  const existingQuizBasic = getQuizByLessonId(lessonId);
-  const existingQuiz = existingQuizBasic
-    ? getQuizWithQuestions(existingQuizBasic.id)
+  const quiz = getQuizByLessonId(lessonId);
+  const existingQuiz = quiz
+    ? { ...quiz, questions: getInstructorQuizQuestions(quiz.id) }
     : null;
 
   return { course, lesson, module: mod, existingQuiz };

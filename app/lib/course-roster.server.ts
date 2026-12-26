@@ -31,7 +31,14 @@ function getRosterLessons(courseId: number) {
 // Bind one parameter per set, even for courses with thousands of lessons.
 function idSet(ids: number[]) {
   if (ids.length === 1) return sql`(${ids[0]})`;
-  return sql`(select value from json_each(${JSON.stringify(ids)}))`;
+  // JSON.stringify can shorten a large Number to a different SQLite integer.
+  // Preserve the exact integer that a direct Number binding would compare.
+  const json = ids.every(Number.isSafeInteger)
+    ? JSON.stringify(ids)
+    : `[${ids
+        .map((id) => (Number.isInteger(id) ? BigInt(id) : JSON.stringify(id)))
+        .join(",")}]`;
+  return sql`(select value from json_each(${json}))`;
 }
 
 type RosterEnrollment = Pick<

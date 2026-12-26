@@ -7,6 +7,8 @@ import {
   modules,
   quizAttempts,
   quizzes,
+  UserRole,
+  users,
 } from "~/db/schema";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import { getCourseRoster } from "./course-roster.server";
@@ -80,6 +82,55 @@ it("counts every completion once per student and keeps each enrollment", () => {
     ["first", 133],
     ["second", 33],
     ["third", 133],
+  ]);
+});
+
+it("keeps progress and scores for large lesson, quiz and user IDs of both signs", () => {
+  const { course } = seedBaseData(testDb);
+  const courseId = course.id;
+  const { id: moduleId } = testDb
+    .insert(modules)
+    .values({ courseId, title: "Module", position: 1 })
+    .returning()
+    .get();
+  const large = Number(1000000000000000128n);
+  for (const [position, id] of [-large, large].entries()) {
+    const title = `Lesson ${position}`;
+    testDb.insert(lessons).values({ id, moduleId, title, position }).run();
+    testDb
+      .insert(quizzes)
+      .values({ id, lessonId: id, title, passingScore: 0.5 })
+      .run();
+    testDb
+      .insert(users)
+      .values({
+        id,
+        name: `Student ${position}`,
+        email: `student${position}@example.com`,
+        role: UserRole.Student,
+      })
+      .run();
+    testDb.insert(enrollments).values({ courseId, userId: id }).run();
+    testDb
+      .insert(lessonProgress)
+      .values({
+        userId: id,
+        lessonId: id,
+        status: LessonProgressStatus.Completed,
+      })
+      .run();
+    testDb
+      .insert(quizAttempts)
+      .values({ userId: id, quizId: id, score: 0.8, passed: true })
+      .run();
+  }
+
+  const { students, quizCount } = getCourseRoster(courseId);
+  expect(quizCount).toBe(2);
+  expect(students.map((s) => s.progress)).toEqual([50, 50]);
+  expect(students.map((s) => s.quizScores.map((q) => q.bestScore))).toEqual([
+    [0.8, null],
+    [null, 0.8],
   ]);
 });
 

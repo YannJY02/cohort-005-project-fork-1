@@ -301,8 +301,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Lesson not found in this course.", { status: 404 });
   }
 
-  // Load existing quiz if present
-  const quiz = getQuizByLessonId(lessonId);
+  // Refresh the selected quiz without picking up a replacement for the lesson.
+  const quizId = getQuizByLessonId(lessonId)?.id;
+  const quiz = quizId !== undefined ? getQuizById(quizId) : null;
   const existingQuiz = quiz
     ? { ...quiz, questions: getInstructorQuizQuestions(quiz.id) }
     : null;

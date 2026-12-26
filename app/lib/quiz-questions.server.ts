@@ -1,4 +1,4 @@
-import { eq, inArray, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import { db } from "~/db";
 import { quizOptions, quizQuestions } from "~/db/schema";
 
@@ -6,13 +6,24 @@ function getQuestionsWithOptions<Option extends { questionId: number }>(
   quizId: number,
   readOptions: (filter: SQL) => Option[]
 ) {
-  const inQuiz = eq(quizQuestions.quizId, quizId);
   const questions = db
     .select()
     .from(quizQuestions)
-    .where(inQuiz)
+    .where(eq(quizQuestions.quizId, quizId))
     .orderBy(quizQuestions.position, quizQuestions.id)
     .all();
+
+  // Distinct SQLite IDs can round to the same Number. Preserve the original
+  // per-question binding in that case, and skip batching for a single row.
+  if (
+    questions.length <= 1 ||
+    questions.some((q) => !Number.isSafeInteger(q.id))
+  ) {
+    return questions.map((question) => ({
+      ...question,
+      options: readOptions(eq(quizOptions.questionId, question.id)),
+    }));
+  }
 
   const byQuestion = new Map<number, Option[]>();
   const result = questions.map((question) => {
@@ -20,16 +31,10 @@ function getQuestionsWithOptions<Option extends { questionId: number }>(
     byQuestion.set(question.id, options);
     return { ...question, options };
   });
-  if (questions.length === 0) return result;
 
-  // A single key needs no subquery. Larger quizzes still bind just one ID.
-  const filter =
-    questions.length === 1
-      ? eq(quizOptions.questionId, questions[0].id)
-      : inArray(
-          quizOptions.questionId,
-          db.select({ id: quizQuestions.id }).from(quizQuestions).where(inQuiz)
-        );
+  // Keep the IDs we read even if a question has since moved to another quiz.
+  const ids = JSON.stringify([...byQuestion.keys()]);
+  const filter = sql`${quizOptions.questionId} in (select value from json_each(${ids}))`;
   for (const option of readOptions(filter)) {
     byQuestion.get(option.questionId)?.push(option);
   }

@@ -1,6 +1,6 @@
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { RouterContextProvider } from "react-router";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { db, getSqlite } from "~/db";
 import { setCurrentUserId } from "~/lib/session";
 import { loader as lesson } from "./courses.$slug.lessons.$lessonId";
@@ -39,10 +39,9 @@ beforeAll(() => {
   `);
 });
 
-afterEach(() => vi.restoreAllMocks());
 afterAll(() => sqlite.close());
 
-async function load(lessonId: string) {
+async function load(lessonId: string, beforeQuery?: (sql: string) => void) {
   const url = new URL("https://example.invalid/");
   async function request(userId: number) {
     const cookie = await setCurrentUserId(new Request(url), userId);
@@ -50,36 +49,57 @@ async function load(lessonId: string) {
       headers: { Cookie: cookie, "CF-IPCountry": "US" },
     });
   }
-  const prepare = vi.spyOn(sqlite, "prepare").mockClear();
-  const student = await lesson({
-    request: await request(1),
-    url,
-    params: { slug: "course", lessonId },
-    context: new RouterContextProvider(),
-    pattern: "/courses/:slug/lessons/:lessonId",
-  });
-  const studentQueries = prepare.mock.calls.map(([sql]) => sql);
-  prepare.mockClear();
-  const teacher = await editor({
-    request: await request(2),
-    url,
-    params: { courseId: "1", lessonId },
-    context: new RouterContextProvider(),
-    pattern: "/instructor/:courseId/lessons/:lessonId/quiz",
-  });
-  const teacherQueries = prepare.mock.calls.map(([sql]) => sql);
+  // Replay the same change between real SQLite reads for each loader.
+  async function read<T>(run: () => Promise<T>) {
+    const prepare = sqlite.prepare.bind(sqlite);
+    const spy = vi.spyOn(sqlite, "prepare").mockImplementation((sql) => {
+      beforeQuery?.(sql);
+      return prepare(sql);
+    });
+    sqlite.exec("BEGIN");
+    try {
+      const page = await run();
+      return { page, queries: spy.mock.calls.map(([sql]) => sql) };
+    } finally {
+      spy.mockRestore();
+      sqlite.exec("ROLLBACK");
+    }
+  }
+
+  const student = await read(async () =>
+    lesson({
+      request: await request(1),
+      url,
+      params: { slug: "course", lessonId },
+      context: new RouterContextProvider(),
+      pattern: "/courses/:slug/lessons/:lessonId",
+    })
+  );
+  const teacher = await read(async () =>
+    editor({
+      request: await request(2),
+      url,
+      params: { courseId: "1", lessonId },
+      context: new RouterContextProvider(),
+      pattern: "/instructor/:courseId/lessons/:lessonId/quiz",
+    })
+  );
   return {
-    student: student.quiz,
-    teacher: teacher.existingQuiz,
-    studentQueries,
-    teacherQueries,
+    student: student.page.quiz,
+    bestAttempt: student.page.bestAttempt,
+    teacher: teacher.page.existingQuiz,
+    studentQueries: student.queries,
+    teacherQueries: teacher.queries,
   };
 }
 
-it("loads the first quiz once and batches its options without exposing answers", async () => {
+it("selects by lesson, rereads by ID and batches options without exposing answers", async () => {
   const { student, teacher, studentQueries, teacherQueries } = await load("1");
   for (const queries of [studentQueries, teacherQueries]) {
-    expect(queries.filter((sql) => sql.includes("quizzes"))).toHaveLength(1);
+    expect(queries.filter((sql) => sql.includes('from "quizzes"'))).toEqual([
+      expect.stringContaining('where "quizzes"."lesson_id" = ?'),
+      expect.stringContaining('where "quizzes"."id" = ?'),
+    ]);
     expect(queries.filter((sql) => sql.includes("quiz_options"))).toHaveLength(
       1
     );
@@ -146,4 +166,75 @@ it("distinguishes empty and missing quizzes without reading options", async () =
       [...page.studentQueries, ...page.teacherQueries].join(" ")
     ).not.toContain("quiz_options");
   }
+});
+
+it("displays changes made after selecting the quiz by lesson", async () => {
+  const { student, teacher } = await load("1", (sql) => {
+    if (sql.includes('where "quizzes"."id"')) {
+      sqlite.exec(
+        "UPDATE quizzes SET title = 'Revised', passing_score = .95 WHERE id = 1"
+      );
+    }
+  });
+  for (const quiz of [student, teacher]) {
+    expect(quiz).toMatchObject({ id: 1, title: "Revised", passingScore: 0.95 });
+  }
+});
+
+it("returns null for a replacement but still checks attempts for the original ID", async () => {
+  const page = await load("2", (sql) => {
+    if (sql.includes('where "quizzes"."id"')) {
+      sqlite.exec("UPDATE quizzes SET id = 4 WHERE id = 3");
+    }
+    if (sql.includes('from "quiz_attempts"')) {
+      sqlite.exec(`
+        INSERT INTO quizzes (id, lesson_id, title, passing_score) VALUES (3, 3, 'Restored', .5);
+        INSERT INTO quiz_attempts (user_id, quiz_id, score, passed, attempted_at)
+          VALUES (1, 3, .9, 1, '2026');
+      `);
+    }
+  });
+  expect(page.student).toBeNull();
+  expect(page.teacher).toBeNull();
+  expect(page.bestAttempt).toStrictEqual({ score: 0.9, passed: true });
+  for (const queries of [page.studentQueries, page.teacherQueries]) {
+    expect(queries.join(" ")).not.toContain("quiz_questions");
+  }
+});
+
+it("keeps options for a question moved after the question list was read", async () => {
+  const { student, teacher } = await load("1", (sql) => {
+    if (sql.includes('from "quiz_options"')) {
+      sqlite.exec("UPDATE quiz_questions SET quiz_id = 2 WHERE id = 2");
+    }
+  });
+  for (const quiz of [student, teacher]) {
+    expect(quiz?.questions[0]).toMatchObject({
+      id: 2,
+      options: [{ optionText: "A" }, { optionText: "B" }],
+    });
+  }
+});
+
+it("binds each rounded question ID separately, including SQLite's maximum integer", async () => {
+  const page = await load("2", (sql) => {
+    if (sql.includes('from "quiz_questions"')) {
+      sqlite.exec(`
+        INSERT INTO quiz_questions (id, quiz_id, question_text, question_type, position) VALUES
+          (1000000000000000128, 3, 'First', 'true_false', 1),
+          (1000000000000000129, 3, 'Second', 'true_false', 2),
+          (9223372036854775807, 3, 'Max', 'true_false', 3);
+        INSERT INTO quiz_options (question_id, option_text, is_correct) VALUES
+          (1000000000000000128, 'A', 1), (1000000000000000129, 'B', 0),
+          (9223372036854775807, 'C', 1);
+      `);
+    }
+  });
+  for (const quiz of [page.student, page.teacher]) {
+    const options = quiz?.questions.map((q) =>
+      q.options.map((o) => o.optionText)
+    );
+    expect(options).toStrictEqual([["A"], ["A"], []]);
+  }
+  expect(page.studentQueries.join(" ")).not.toContain("is_correct");
 });

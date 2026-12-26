@@ -762,8 +762,12 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const nextLesson =
     currentIndex < allLessons.length - 1 ? allLessons[currentIndex + 1] : null;
 
-  // Check for quiz attached to this lesson
-  const quizRecord = getQuizByLessonId(lessonId);
+  // Keep the original ID for attempts even if the quiz disappears on reread.
+  const quizId = getQuizByLessonId(lessonId)?.id;
+  const quizRecord =
+    quizId !== undefined
+      ? db.select().from(quizzes).where(eq(quizzes.id, quizId)).get()
+      : null;
   const quiz = quizRecord
     ? {
         id: quizRecord.id,
@@ -774,8 +778,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     : null;
   let bestAttempt: { score: number; passed: boolean } | null = null;
 
-  if (quiz && currentUserId) {
-    const best = getBestAttempt(currentUserId, quiz.id);
+  if (quizId !== undefined && currentUserId) {
+    const best = getBestAttempt(currentUserId, quizId);
     if (best) {
       bestAttempt = { score: best.score, passed: best.passed };
     }

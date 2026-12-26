@@ -87,17 +87,30 @@ function buildCourseQuery(
   return sorted.limit(limit).offset(offset).all();
 }
 
+// The original lookups passed IDs through JS Number before binding them.
+// Deduplicate those keys per course, leaving the stored foreign keys exact.
+function moduleKeysForCourses(courseIds: number[]) {
+  return sql`
+    select distinct ${modules.courseId} as course_id,
+                    cast(${modules.id} as real) as module_key
+    from ${modules}
+    where ${inArray(modules.courseId, courseIds)}
+  `;
+}
+
+type CourseCount = { courseId: number; count: number };
+
 function getLessonCounts(courseIds: number[]) {
   const counts = new Map<number, number>();
   if (courseIds.length === 0) return counts;
 
-  const rows = db
-    .select({ courseId: modules.courseId, count: sql<number>`count(*)` })
-    .from(lessons)
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(inArray(modules.courseId, courseIds))
-    .groupBy(modules.courseId)
-    .all();
+  const rows = db.all<CourseCount>(sql`
+    with module_keys as (${moduleKeysForCourses(courseIds)})
+    select course_id as courseId, count(*) as count
+    from ${lessons}
+    join module_keys on ${lessons.moduleId} = module_key
+    group by course_id
+  `);
 
   for (const row of rows) counts.set(row.courseId, row.count);
   return counts;
@@ -115,36 +128,48 @@ function getCompletedLessonCounts(courseIds: number[], userId: number | null) {
   const counts = new Map<number, number>();
   if (!userId || courseIds.length === 0) return counts;
 
+  // Match valid enrollments by their JS map key. Keep the indexed filter
+  // when all visible IDs are safe integers.
+  const courseKey = courseIds.every(Number.isSafeInteger)
+    ? sql<number>`${enrollmentsTable.courseId}`
+    : sql<number>`cast(${coursesTable.id} as real)`;
   const enrolled = db
-    .selectDistinct({ courseId: enrollmentsTable.courseId })
+    .selectDistinct({ courseId: courseKey })
     .from(enrollmentsTable)
+    .innerJoin(coursesTable, eq(enrollmentsTable.courseId, coursesTable.id))
     .where(
-      and(
-        eq(enrollmentsTable.userId, userId),
-        inArray(enrollmentsTable.courseId, courseIds)
-      )
+      and(eq(enrollmentsTable.userId, userId), inArray(courseKey, courseIds))
     )
     .all();
 
   if (enrolled.length === 0) return counts;
 
-  // An absent entry means unenrolled. Duplicate enrollments must not multiply completions.
+  // An absent entry means unenrolled. Keep repeated completions in the count.
   for (const row of enrolled) counts.set(row.courseId, 0);
 
-  const rows = db
-    .select({ courseId: modules.courseId, count: sql<number>`count(*)` })
-    .from(lessonProgress)
-    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed),
-        inArray(modules.courseId, [...counts.keys()])
-      )
+  // Probe lessons by primary key for normal IDs. Only IDs outside the safe
+  // range can match a completion with a different stored lesson ID.
+  const rows = db.all<CourseCount>(sql`
+    with completed as materialized (
+      select ${lessonProgress.lessonId} as lesson_id
+      from ${lessonProgress}
+      where ${lessonProgress.userId} = ${userId}
+        and ${lessonProgress.status} = ${LessonProgressStatus.Completed}
+    ),
+    module_keys as (${moduleKeysForCourses([...counts.keys()])}),
+    lesson_keys as (
+      select distinct course_id, cast(${lessons.id} as real) as lesson_key
+      from ${lessons}
+      join module_keys on ${lessons.moduleId} = module_key
+      where ${lessons.id} in (select lesson_id from completed)
+         or ${lessons.id} > ${Number.MAX_SAFE_INTEGER}
+         or ${lessons.id} < ${Number.MIN_SAFE_INTEGER}
     )
-    .groupBy(modules.courseId)
-    .all();
+    select course_id as courseId, count(*) as count
+    from completed
+    join lesson_keys on lesson_id = lesson_key
+    group by course_id
+  `);
 
   for (const row of rows) counts.set(row.courseId, row.count);
   return counts;

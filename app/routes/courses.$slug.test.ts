@@ -72,6 +72,35 @@ describe("course detail progress", () => {
     });
   });
 
+  it("keeps lessons and progress for large module and lesson IDs of both signs", async () => {
+    const { sql, load } = enrolledCourse();
+    sql.exec(`
+      INSERT INTO modules (id, course_id, title, position, created_at) VALUES
+        (1000000000000000128, 1, 'A', 1, '2026'),
+        (-1000000000000000128, 1, 'B', 2, '2026'),
+        (1, 1, 'C', 3, '2026');
+      INSERT INTO lessons (id, module_id, title, position, created_at)
+        SELECT id, id, title, 1, '2026' FROM modules;
+      INSERT INTO lesson_progress (user_id, lesson_id, status)
+        SELECT 1, id, 'completed' FROM lessons WHERE id <> 1;
+    `);
+    const statements = vi.spyOn(sql, "prepare");
+
+    const result = await load();
+    const largeId = Number("1000000000000000128");
+    expect(result.lessonCount).toBe(3);
+    expect(result.progress).toBe(67);
+    expect(result.nextLessonId).toBe(1);
+    expect(result.lessonProgressMap).toEqual({
+      [largeId]: "completed",
+      [-largeId]: "completed",
+    });
+    const listReads = statements.mock.calls.filter(([query]) =>
+      query.includes("json_each(?)")
+    );
+    expect(listReads).toHaveLength(2);
+  });
+
   it("reads progress once for a completed course with 1,050 modules and lessons", async () => {
     const { sql, load } = enrolledCourse();
     sql.exec(`

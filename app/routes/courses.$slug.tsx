@@ -64,7 +64,12 @@ function getCourseBySlug(slug: string) {
 
 // Bind the existing IDs as one SQLite parameter, even for very large courses.
 function idList(ids: number[]) {
-  return sql`(select value from json_each(${JSON.stringify(ids)}))`;
+  // JSON.stringify can shorten a large Number to a different SQLite integer.
+  // Emit the exact integer a direct Number binding would compare against.
+  const json = ids.every(Number.isSafeInteger)
+    ? JSON.stringify(ids)
+    : `[${ids.map(BigInt).join(",")}]`;
+  return sql`(select value from json_each(${json}))`;
 }
 
 function getCourseWithDetails(id: number) {

@@ -147,6 +147,13 @@ function* idBatches(rows: { id: number }[]) {
   }
 }
 
+function bindIdBatch(ids: number[]) {
+  // Direct binds are faster for tiny batches and avoid rounding large IDs in JSON.
+  return ids.length >= 5 && ids.every(Number.isSafeInteger)
+    ? sql`(select value from json_each(${JSON.stringify(ids)}))`
+    : ids;
+}
+
 function getCurriculum(courseId: number) {
   const courseModules = db
     .select({ id: modules.id, title: modules.title })
@@ -168,7 +175,7 @@ function getCurriculum(courseId: number) {
         moduleId: lessons.moduleId,
       })
       .from(lessons)
-      .where(inArray(lessons.moduleId, moduleIds))
+      .where(inArray(lessons.moduleId, bindIdBatch(moduleIds)))
       .orderBy(lessons.position)
       .all();
 
@@ -195,11 +202,7 @@ function getLessonProgress(userId: number, lessonId: number) {
 function getLessonProgressMap(userId: number, courseLessons: FlatLesson[]) {
   const progress: Record<number, string> = {};
   for (const lessonIds of idBatches(courseLessons)) {
-    // Direct binds are faster for tiny batches and avoid rounding large IDs in JSON.
-    const ids =
-      lessonIds.length >= 5 && lessonIds.every(Number.isSafeInteger)
-        ? sql`(select value from json_each(${JSON.stringify(lessonIds)}))`
-        : lessonIds;
+    const ids = bindIdBatch(lessonIds);
     const records = db
       .select({
         lessonId: lessonProgress.lessonId,

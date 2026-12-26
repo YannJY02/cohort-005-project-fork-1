@@ -49,6 +49,19 @@ function isTeamAdmin(userId: number) {
 }
 
 function getRecentlyProgressedCourses(userId: number) {
+  const latestActivity = db
+    .select({
+      courseId: modules.courseId,
+      progressId: max(lessonProgress.id).as("progress_id"),
+    })
+    .from(lessonProgress)
+    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(lessonProgress.userId, userId))
+    .groupBy(modules.courseId)
+    .as("latest_activity");
+
+  // Join before limiting so missing courses don't take up a sidebar slot.
   const recent = db
     .select({
       courseId: courses.id,
@@ -56,13 +69,9 @@ function getRecentlyProgressedCourses(userId: number) {
       slug: courses.slug,
       coverImageUrl: courses.coverImageUrl,
     })
-    .from(lessonProgress)
-    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .innerJoin(courses, eq(modules.courseId, courses.id))
-    .where(eq(lessonProgress.userId, userId))
-    .groupBy(courses.id)
-    .orderBy(desc(max(lessonProgress.id)))
+    .from(latestActivity)
+    .innerJoin(courses, eq(latestActivity.courseId, courses.id))
+    .orderBy(desc(latestActivity.progressId))
     .limit(3)
     .all();
 

@@ -28,7 +28,7 @@ import {
   LessonProgressStatus,
   UserRole,
 } from "~/db/schema";
-import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import {
@@ -104,73 +104,79 @@ function getCourseBySlug(slug: string) {
   return db.select().from(courses).where(eq(courses.slug, slug)).get();
 }
 
-function getCourseWithDetails(id: number) {
-  const course = db
+function getCourseWithInstructor(slug: string) {
+  return db
     .select({
-      id: courses.id,
-      title: courses.title,
-      slug: courses.slug,
-      description: courses.description,
-      salesCopy: courses.salesCopy,
-      instructorId: courses.instructorId,
-      categoryId: courses.categoryId,
-      status: courses.status,
-      coverImageUrl: courses.coverImageUrl,
-      price: courses.price,
-      pppEnabled: courses.pppEnabled,
-      createdAt: courses.createdAt,
-      updatedAt: courses.updatedAt,
+      course: { id: courses.id, title: courses.title, slug: courses.slug },
       instructorName: users.name,
-      instructorAvatarUrl: users.avatarUrl,
-      instructorBio: users.bio,
-      categoryName: categories.name,
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
     .innerJoin(categories, eq(courses.categoryId, categories.id))
-    .where(eq(courses.id, id))
+    .where(eq(courses.slug, slug))
     .get();
+}
 
-  if (!course) return null;
+function getLessonWithModule(id: number) {
+  return db
+    .select({
+      lesson: lessons,
+      module: {
+        id: modules.id,
+        title: modules.title,
+        courseId: modules.courseId,
+      },
+    })
+    .from(lessons)
+    .leftJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(lessons.id, id))
+    .get();
+}
 
+type CurriculumModule = {
+  id: number;
+  title: string;
+  lessons: Array<{ id: number; title: string }>;
+};
+
+// Leave room for the user ID even on SQLite builds limited to 999 parameters.
+function* idBatches(rows: { id: number }[]) {
+  const batchSize = 900;
+  for (let i = 0; i < rows.length; i += batchSize) {
+    yield rows.slice(i, i + batchSize).map((row) => row.id);
+  }
+}
+
+function getCurriculum(courseId: number) {
   const courseModules = db
-    .select()
+    .select({ id: modules.id, title: modules.title })
     .from(modules)
-    .where(eq(modules.courseId, id))
+    .where(eq(modules.courseId, courseId))
     .orderBy(modules.position)
     .all();
 
-  const moduleIds = courseModules.map((m) => m.id);
+  const byId = new Map<number, CurriculumModule>();
+  for (const mod of courseModules) {
+    byId.set(mod.id, { ...mod, lessons: [] });
+  }
 
-  const courseLessons =
-    moduleIds.length > 0
-      ? db
-          .select()
-          .from(lessons)
-          .where(or(...moduleIds.map((mid) => eq(lessons.moduleId, mid)))!)
-          .orderBy(lessons.position)
-          .all()
-      : [];
+  for (const moduleIds of idBatches(courseModules)) {
+    const courseLessons = db
+      .select({
+        id: lessons.id,
+        title: lessons.title,
+        moduleId: lessons.moduleId,
+      })
+      .from(lessons)
+      .where(inArray(lessons.moduleId, moduleIds))
+      .orderBy(lessons.position)
+      .all();
 
-  return {
-    ...course,
-    modules: courseModules.map((mod) => ({
-      ...mod,
-      lessons: courseLessons.filter((l) => l.moduleId === mod.id),
-    })),
-  };
-}
-
-function getLessonById(id: number) {
-  return db.select().from(lessons).where(eq(lessons.id, id)).get();
-}
-
-function getModuleById(id: number) {
-  return db.select().from(modules).where(eq(modules.id, id)).get();
-}
-
-function getUserById(id: number) {
-  return db.select().from(users).where(eq(users.id, id)).get();
+    for (const { id, title, moduleId } of courseLessons) {
+      byId.get(moduleId)?.lessons.push({ id, title });
+    }
+  }
+  return Array.from(byId.values());
 }
 
 function getLessonProgress(userId: number, lessonId: number) {
@@ -186,33 +192,30 @@ function getLessonProgress(userId: number, lessonId: number) {
     .get();
 }
 
-function getLessonProgressForCourse(userId: number, courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  if (courseLessons.length === 0) return [];
-
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        or(...courseLessons.map((l) => eq(lessonProgress.lessonId, l.id)))!
+function getLessonProgressMap(userId: number, courseLessons: FlatLesson[]) {
+  const progress: Record<number, string> = {};
+  for (const lessonIds of idBatches(courseLessons)) {
+    const records = db
+      .select({
+        lessonId: lessonProgress.lessonId,
+        status: lessonProgress.status,
+      })
+      .from(lessonProgress)
+      .where(
+        and(
+          eq(lessonProgress.userId, userId),
+          inArray(lessonProgress.lessonId, lessonIds)
+        )
       )
-    )
-    .all();
+      .orderBy(lessonProgress.lessonId, lessonProgress.id)
+      .all();
+
+    // The sidebar uses the last duplicate, unlike the current lesson's .get().
+    for (const record of records) {
+      progress[record.lessonId] = record.status;
+    }
+  }
+  return progress;
 }
 
 function markLessonComplete(userId: number, lessonId: number) {
@@ -667,15 +670,9 @@ type FlatLesson = {
   moduleTitle: string;
 };
 
-function flattenCourseLessons(course: {
-  modules: Array<{
-    id: number;
-    title: string;
-    lessons: Array<{ id: number; title: string; moduleId: number }>;
-  }>;
-}): FlatLesson[] {
+function flattenCourseLessons(curriculum: CurriculumModule[]): FlatLesson[] {
   const flat: FlatLesson[] = [];
-  for (const mod of course.modules) {
+  for (const mod of curriculum) {
     for (const lesson of mod.lessons) {
       flat.push({
         id: lesson.id,
@@ -696,22 +693,18 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Invalid lesson ID", { status: 400 });
   }
 
-  const course = getCourseBySlug(slug);
-  if (!course) {
+  const details = getCourseWithInstructor(slug);
+  if (!details) {
     throw data("Course not found", { status: 404 });
   }
+  const { course, instructorName } = details;
 
-  const courseWithDetails = getCourseWithDetails(course.id);
-  if (!courseWithDetails) {
-    throw data("Course not found", { status: 404 });
-  }
-
-  const lesson = getLessonById(lessonId);
-  if (!lesson) {
+  const current = getLessonWithModule(lessonId);
+  if (!current) {
     throw data("Lesson not found", { status: 404 });
   }
 
-  const mod = getModuleById(lesson.moduleId);
+  const { lesson, module: mod } = current;
   if (!mod) {
     throw data("Module not found", { status: 404 });
   }
@@ -721,6 +714,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Lesson not found in this course", { status: 404 });
   }
 
+  const curriculum = getCurriculum(course.id);
+  const allLessons = flattenCourseLessons(curriculum);
   const access = await getAccess(request, course.id);
   const currentUserId = access.userId;
   const enrolled = access.enrolled;
@@ -736,14 +731,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       const progress = getLessonProgress(currentUserId, lessonId);
       lessonStatus = progress?.status ?? null;
 
-      // Get progress for all lessons in course (for curriculum sidebar)
-      const progressRecords = getLessonProgressForCourse(
-        currentUserId,
-        course.id
-      );
-      for (const record of progressRecords) {
-        lessonProgressMap[record.lessonId] = record.status;
-      }
+      lessonProgressMap = getLessonProgressMap(currentUserId, allLessons);
 
       // Get video watch state for resume and progress display
       if (lesson.videoUrl) {
@@ -767,7 +755,6 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   // Comments are confidential to the course: only people who can read the
   // lesson can read the discussion on it.
-  const instructor = getUserById(course.instructorId);
   const comments = canViewContent
     ? await renderThread(getLessonThread(lessonId))
     : [];
@@ -778,7 +765,6 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     : null;
 
   // Build prev/next navigation
-  const allLessons = flattenCourseLessons(courseWithDetails);
   const currentIndex = allLessons.findIndex((l) => l.id === lessonId);
   const prevLesson = currentIndex > 0 ? allLessons[currentIndex - 1] : null;
   const nextLesson =
@@ -830,19 +816,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   return {
-    course: {
-      id: courseWithDetails.id,
-      title: courseWithDetails.title,
-      slug: courseWithDetails.slug,
-    },
-    curriculum: courseWithDetails.modules.map((m) => ({
-      id: m.id,
-      title: m.title,
-      lessons: m.lessons.map((l) => ({
-        id: l.id,
-        title: l.title,
-      })),
-    })),
+    course,
+    curriculum,
     module: {
       id: mod.id,
       title: mod.title,
@@ -865,7 +840,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     comments,
     canViewContent,
     canModerate: access.isStaff,
-    instructorName: instructor?.name ?? "your instructor",
+    instructorName: instructorName ?? "your instructor",
   };
 }
 

@@ -104,11 +104,11 @@ function getCourseBySlug(slug: string) {
   return db.select().from(courses).where(eq(courses.slug, slug)).get();
 }
 
-function getCourseWithInstructor(slug: string) {
+function getLessonCourse(slug: string) {
   return db
     .select({
       course: { id: courses.id, title: courses.title, slug: courses.slug },
-      instructorName: users.name,
+      instructorId: courses.instructorId,
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
@@ -140,14 +140,15 @@ type CurriculumModule = {
 };
 
 // Leave room for the user ID even on SQLite builds limited to 999 parameters.
-function* idBatches(rows: { id: number }[]) {
+function* batches<T>(rows: T[]) {
   const batchSize = 900;
   for (let i = 0; i < rows.length; i += batchSize) {
-    yield rows.slice(i, i + batchSize).map((row) => row.id);
+    yield rows.slice(i, i + batchSize);
   }
 }
 
-function bindIdBatch(ids: number[]) {
+function bindIdBatch(rows: { id: number }[]) {
+  const ids = rows.map((row) => row.id);
   // Direct binds are faster for tiny batches and avoid rounding large IDs in JSON.
   return ids.length >= 5 && ids.every(Number.isSafeInteger)
     ? sql`(select value from json_each(${JSON.stringify(ids)}))`
@@ -162,12 +163,19 @@ function getCurriculum(courseId: number) {
     .orderBy(modules.position)
     .all();
 
-  const byId = new Map<number, CurriculumModule>();
-  for (const mod of courseModules) {
-    byId.set(mod.id, { ...mod, lessons: [] });
-  }
+  const curriculum: CurriculumModule[] = [];
+  for (const batch of batches(courseModules)) {
+    // Distinct SQLite IDs can round to the same Number. Keep each module in
+    // order, and attach matches only to the modules in this read.
+    const byId = new Map<number, CurriculumModule[]>();
+    for (const row of batch) {
+      const mod: CurriculumModule = { ...row, lessons: [] };
+      curriculum.push(mod);
+      const matches = byId.get(mod.id);
+      if (matches) matches.push(mod);
+      else byId.set(mod.id, [mod]);
+    }
 
-  for (const moduleIds of idBatches(courseModules)) {
     const courseLessons = db
       .select({
         id: lessons.id,
@@ -175,15 +183,17 @@ function getCurriculum(courseId: number) {
         moduleId: lessons.moduleId,
       })
       .from(lessons)
-      .where(inArray(lessons.moduleId, bindIdBatch(moduleIds)))
+      .where(inArray(lessons.moduleId, bindIdBatch(batch)))
       .orderBy(lessons.position)
       .all();
 
     for (const { id, title, moduleId } of courseLessons) {
-      byId.get(moduleId)?.lessons.push({ id, title });
+      for (const mod of byId.get(moduleId) ?? []) {
+        mod.lessons.push({ id, title });
+      }
     }
   }
-  return Array.from(byId.values());
+  return curriculum;
 }
 
 function getLessonProgress(userId: number, lessonId: number) {
@@ -199,10 +209,19 @@ function getLessonProgress(userId: number, lessonId: number) {
     .get();
 }
 
-function getLessonProgressMap(userId: number, courseLessons: FlatLesson[]) {
+function getLessonProgressMap(userId: number, courseId: number) {
+  // Refresh membership after the current progress read, keeping the same
+  // batch order as navigation. Round only the lookup key as a JS bind would.
+  // A lesson matching two rounded modules still occupies one progress slot.
+  const courseLessons = db.all<{ id: number }>(sql`
+    select distinct ${lessons.id} from ${modules}
+    inner join ${lessons} on ${lessons.moduleId} = cast(${modules.id} as real)
+    where ${modules.courseId} = ${courseId}
+    order by ${modules.position}, ${modules.id}, ${lessons.position}, ${lessons.id}
+  `);
   const progress: Record<number, string> = {};
-  for (const lessonIds of idBatches(courseLessons)) {
-    const ids = bindIdBatch(lessonIds);
+  for (const batch of batches(courseLessons)) {
+    const ids = bindIdBatch(batch);
     const records = db
       .select({
         lessonId: lessonProgress.lessonId,
@@ -701,11 +720,11 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Invalid lesson ID", { status: 400 });
   }
 
-  const details = getCourseWithInstructor(slug);
+  const details = getLessonCourse(slug);
   if (!details) {
     throw data("Course not found", { status: 404 });
   }
-  const { course, instructorName } = details;
+  const { course, instructorId } = details;
 
   const current = getLessonWithModule(lessonId);
   if (!current) {
@@ -739,7 +758,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       const progress = getLessonProgress(currentUserId, lessonId);
       lessonStatus = progress?.status ?? null;
 
-      lessonProgressMap = getLessonProgressMap(currentUserId, allLessons);
+      lessonProgressMap = getLessonProgressMap(currentUserId, course.id);
 
       // Get video watch state for resume and progress display
       if (lesson.videoUrl) {
@@ -760,6 +779,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // having no access to the course's content at all.
   const { pppBlocked, pppBlockedCountry, pppPurchaseCountry, canViewContent } =
     access;
+
+  const instructor = db.get<{ name: string } | undefined>(sql`
+    select ${users.name} from ${users} where ${users.id} = ${instructorId}
+  `);
 
   // Comments are confidential to the course: only people who can read the
   // lesson can read the discussion on it.
@@ -848,7 +871,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     comments,
     canViewContent,
     canModerate: access.isStaff,
-    instructorName: instructorName ?? "your instructor",
+    instructorName: instructor?.name ?? "your instructor",
   };
 }
 

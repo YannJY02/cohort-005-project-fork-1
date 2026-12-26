@@ -47,9 +47,20 @@ beforeEach(() => {
   sqlite.exec("BEGIN");
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   sqlite.exec("ROLLBACK");
 });
 afterAll(() => sqlite.close());
+
+function betweenReads(change: (previous: string, next: string) => void) {
+  const prepare = sqlite.prepare.bind(sqlite);
+  let previous = "";
+  vi.spyOn(sqlite, "prepare").mockImplementation((query) => {
+    change(previous, query);
+    previous = query;
+    return prepare(query);
+  });
+}
 
 async function load(lessonId = "3") {
   const url = new URL(
@@ -107,6 +118,83 @@ it("keeps ties and empty modules while navigating across module boundaries", asy
   expect(page.instructorName).toBe("Teacher");
   expect(page.lessonStatus).toBe("in_progress");
   expect(page.lessonProgressMap).toEqual({ 2: "completed", 3: "in_progress" });
+});
+
+it("keeps both module titles when their IDs bind as the same Number", async () => {
+  sqlite.exec(`
+    INSERT INTO modules (id, course_id, title, position, created_at) VALUES
+      (9007199254740993, 1, 'Earlier', 4, '2026'),
+      (9007199254740992, 1, 'Later', 5, '2026');
+    INSERT INTO lessons (id, module_id, title, position, created_at) VALUES
+      (6, 9007199254740992, 'Matched', 1, '2026'),
+      (7, 9007199254740993, 'Unmatched', 1, '2026');
+    INSERT INTO lesson_progress (user_id, lesson_id, status) VALUES
+      (1, 6, 'completed'), (1, 7, 'completed');
+  `);
+  const page = await load("4");
+  const id = 9007199254740992;
+  const lessons = [{ id: 6, title: "Matched" }];
+  expect(page.curriculum.slice(4)).toEqual([
+    { id, title: "Earlier", lessons },
+    { id, title: "Later", lessons },
+  ]);
+  expect(page.nextLesson?.moduleTitle).toBe("Earlier");
+  expect(page.lessonProgressMap).toEqual({ 4: "in_progress", 6: "completed" });
+});
+
+it("keeps navigation but refreshes progress membership after the write and reread", async () => {
+  sqlite.exec(`
+    INSERT INTO lesson_progress (user_id, lesson_id, status) VALUES
+      (1, 4, 'completed'), (1, 5, 'completed');
+  `);
+  let progressReads = 0;
+  betweenReads((previous) => {
+    if (previous.includes('from "lesson_progress"') && ++progressReads === 2) {
+      sqlite.exec(`
+        UPDATE lessons SET module_id = 5 WHERE id = 4;
+        UPDATE lessons SET module_id = 4 WHERE id = 5;
+      `);
+    }
+  });
+
+  const page = await load();
+  expect(page.nextLesson?.id).toBe(4);
+  expect(page.lessonStatus).toBe("in_progress");
+  expect(page.lessonProgressMap).toEqual({ 3: "in_progress", 5: "completed" });
+});
+
+it("reads the original instructor's name after video state and before comments", async () => {
+  sqlite.exec(`
+    UPDATE lessons SET video_url = 'video', duration_minutes = 1 WHERE id = 3;
+  `);
+  betweenReads((previous, next) => {
+    if (
+      previous.includes('from "video_watch_events"') &&
+      previous.includes("max(")
+    ) {
+      sqlite.exec(`
+        UPDATE courses SET title = 'Changed', instructor_id = 1 WHERE id = 1;
+        UPDATE users SET name = 'Revised' WHERE id = 2;
+      `);
+    }
+    if (next.includes('from "comments"')) {
+      sqlite.exec("UPDATE users SET name = 'Later' WHERE id = 2");
+    }
+  });
+
+  const page = await load();
+  expect(page.course).toEqual({ id: 1, title: "Course", slug: "course" });
+  expect(page.instructorName).toBe("Revised");
+});
+
+it("uses the fallback if the instructor no longer matches the original ID", async () => {
+  sqlite.exec("PRAGMA defer_foreign_keys = ON");
+  betweenReads((previous) => {
+    if (previous.includes('from "enrollments"')) {
+      sqlite.exec("UPDATE users SET id = 6 WHERE id = 2");
+    }
+  });
+  expect((await load()).instructorName).toBe("your instructor");
 });
 
 it("updates only the first progress row and shows the last one in the sidebar", async () => {

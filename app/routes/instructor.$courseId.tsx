@@ -12,8 +12,12 @@ import { getCurrentUserId } from "~/lib/session";
 import { CourseStatus, UserRole } from "~/db/schema";
 import { db } from "~/db";
 import { courses, categories, users, modules, lessons } from "~/db/schema";
-import { eq, and, inArray, sql, gt, gte } from "drizzle-orm";
-import { courseModuleIds, getCourseRoster } from "~/lib/course-roster.server";
+import { eq, and, sql, gt, gte } from "drizzle-orm";
+import {
+  getCourseRoster,
+  getEditorLessons,
+  getRosterCounts,
+} from "~/lib/course-roster.server";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { MonacoMarkdownEditor } from "~/components/monaco-markdown-editor";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
@@ -93,15 +97,7 @@ function getCourseWithDetails(id: number) {
     .orderBy(modules.position)
     .all();
 
-  const courseLessons =
-    courseModules.length > 0
-      ? db
-          .select()
-          .from(lessons)
-          .where(inArray(lessons.moduleId, courseModuleIds(id)))
-          .orderBy(lessons.position)
-          .all()
-      : [];
+  const courseLessons = getEditorLessons(courseModules);
 
   return {
     ...course,
@@ -436,10 +432,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("You can only edit your own courses.", { status: 403 });
   }
 
+  const { lessonCount, enrollmentCount } = getRosterCounts(courseId);
   const courseLessons = course.modules.flatMap((mod) => mod.lessons);
   const { students, quizCount } = getCourseRoster(courseId, courseLessons);
-  const lessonCount = courseLessons.length;
-  const enrollmentCount = students.length;
 
   return { course, lessonCount, enrollmentCount, students, quizCount };
 }

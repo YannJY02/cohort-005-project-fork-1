@@ -11,7 +11,11 @@ import {
   users,
 } from "~/db/schema";
 import { createTestDb, seedBaseData } from "~/test/setup";
-import { getCourseRoster } from "./course-roster.server";
+import {
+  getCourseRoster,
+  getEditorLessons,
+  getRosterCounts,
+} from "./course-roster.server";
 
 let testDb: ReturnType<typeof createTestDb>;
 vi.mock("~/db", () => ({
@@ -184,4 +188,108 @@ it("selects the first quiz and keeps the first best attempt's pass flag", () => 
   expect(students[1].quizScores[0].bestScore).toBe(1);
   const editor = getCourseRoster(courseId, [b, c, a]);
   expect(editor.students[0].quizScores.map((q) => q.quizId)).toEqual([2, 3, 1]);
+});
+
+it("keeps editor quizzes on the initial tree but refreshes counts and progress", () => {
+  const { courseId, userId, a } = setupCourse();
+  const tree = getEditorLessons([{ id: 1 }, { id: 2 }]);
+  const added = testDb
+    .insert(lessons)
+    .values({ moduleId: 1, title: "New", position: 3 })
+    .returning()
+    .get();
+  testDb
+    .insert(quizzes)
+    .values({ lessonId: added.id, title: "New quiz", passingScore: 0.5 })
+    .run();
+  expect(getRosterCounts(courseId)).toEqual({
+    lessonCount: 4,
+    enrollmentCount: 0,
+  });
+
+  testDb.insert(enrollments).values({ courseId, userId }).run();
+  testDb
+    .insert(lessonProgress)
+    .values({ userId, lessonId: a.id, status: LessonProgressStatus.Completed })
+    .run();
+  const editor = getCourseRoster(courseId, tree);
+  expect(editor.quizCount).toBe(0);
+  expect(editor.students.map((s) => s.progress)).toEqual([25]);
+  expect(getCourseRoster(courseId).quizCount).toBe(1);
+});
+
+it("repeats quizzes for colliding modules but counts each matched lesson once", () => {
+  const { course, user } = seedBaseData(testDb);
+  const exact = 1000000000000000128n;
+  const sqlite = testDb.$client;
+  for (const [i, moduleId] of [exact, exact + 1n].entries()) {
+    sqlite
+      .prepare(
+        "insert into modules (id, course_id, title, position, created_at) values (?, ?, 'M', ?, 'now')"
+      )
+      .run(moduleId, course.id, i);
+    sqlite
+      .prepare(
+        "insert into lessons (id, module_id, title, position, created_at) values (?, ?, 'L', 1, 'now')"
+      )
+      .run(i + 1, moduleId);
+    testDb
+      .insert(quizzes)
+      .values({ lessonId: i + 1, title: "Quiz", passingScore: 0.5 })
+      .run();
+  }
+  testDb
+    .insert(enrollments)
+    .values({ courseId: course.id, userId: user.id })
+    .run();
+  testDb
+    .insert(lessonProgress)
+    .values({
+      userId: user.id,
+      lessonId: 1,
+      status: LessonProgressStatus.Completed,
+    })
+    .run();
+  testDb
+    .insert(quizzes)
+    .values({ lessonId: 1, title: "Extra", passingScore: 0.5 })
+    .run();
+
+  expect(getRosterCounts(course.id).lessonCount).toBe(1);
+  const [student] = getCourseRoster(course.id).students;
+  expect(student.progress).toBe(100);
+  expect(student.quizScores.map((q) => [q.quizId, q.quizTitle])).toEqual([
+    [1, "Quiz"],
+    [1, "Quiz"],
+  ]);
+});
+
+it("looks up enrollment users and completions by the bound Number", () => {
+  const { courseId } = setupCourse();
+  const exact = 1000000000000000128n;
+  const sqlite = testDb.$client;
+  const ids = [exact, exact + 1n, 9223372036854775807n];
+  for (const [i, id] of ids.entries()) {
+    sqlite
+      .prepare(
+        "insert into users (id, name, email, role, created_at) values (?, ?, ?, 'student', 'now')"
+      )
+      .run(id, `Student ${i}`, `student${i}@example.com`);
+    sqlite
+      .prepare(
+        "insert into enrollments (user_id, course_id, enrolled_at) values (?, ?, 'now')"
+      )
+      .run(id, courseId);
+  }
+  sqlite
+    .prepare(
+      "insert into lesson_progress (user_id, lesson_id, status) values (?, 1, 'completed')"
+    )
+    .run(exact);
+  const { students } = getCourseRoster(courseId);
+  expect(students.map((s) => [s.name, s.email, s.progress])).toEqual([
+    ["Student 0", "student0@example.com", 33],
+    ["Student 0", "student0@example.com", 33],
+    ["Unknown", "", 0],
+  ]);
 });

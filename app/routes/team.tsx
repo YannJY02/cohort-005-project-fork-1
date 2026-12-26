@@ -35,15 +35,23 @@ function getTeamForAdmin(userId: number) {
 }
 
 function getCouponsForTeam(teamId: number) {
-  return db.select().from(coupons).where(eq(coupons.teamId, teamId)).all();
-}
-
-function getCourseById(id: number) {
-  return db.select().from(courses).where(eq(courses.id, id)).get();
-}
-
-function getUserById(id: number) {
-  return db.select().from(users).where(eq(users.id, id)).get();
+  return db
+    .select({
+      id: coupons.id,
+      code: coupons.code,
+      courseId: coupons.courseId,
+      courseTitle: courses.title,
+      courseSlug: courses.slug,
+      redeemedByUserId: coupons.redeemedByUserId,
+      redeemedByEmail: users.email,
+      createdAt: coupons.createdAt,
+    })
+    .from(coupons)
+    .leftJoin(courses, eq(coupons.courseId, courses.id))
+    .leftJoin(users, eq(coupons.redeemedByUserId, users.id))
+    .where(eq(coupons.teamId, teamId))
+    .orderBy(coupons.id)
+    .all();
 }
 
 interface CourseStats {
@@ -101,11 +109,10 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   for (const coupon of allCoupons) {
     if (!courseMap.has(coupon.courseId)) {
-      const course = getCourseById(coupon.courseId);
       courseMap.set(coupon.courseId, {
         courseId: coupon.courseId,
-        courseTitle: course?.title ?? "Unknown Course",
-        courseSlug: course?.slug ?? "",
+        courseTitle: coupon.courseTitle ?? "Unknown Course",
+        courseSlug: coupon.courseSlug ?? "",
         total: 0,
         claimed: 0,
       });
@@ -128,22 +135,14 @@ export async function loader({ request }: Route.LoaderArgs) {
   );
 
   // Build coupon rows with redeemer email
-  const couponRows: CouponRow[] = allCoupons.map((coupon) => {
-    let redeemedByEmail: string | null = null;
-    if (coupon.redeemedByUserId !== null) {
-      const user = getUserById(coupon.redeemedByUserId);
-      redeemedByEmail = user?.email ?? null;
-    }
-    const course = getCourseById(coupon.courseId);
-    return {
-      id: coupon.id,
-      code: coupon.code,
-      courseId: coupon.courseId,
-      courseTitle: course?.title ?? "Unknown Course",
-      redeemedByEmail,
-      createdAt: coupon.createdAt,
-    };
-  });
+  const couponRows: CouponRow[] = allCoupons.map((coupon) => ({
+    id: coupon.id,
+    code: coupon.code,
+    courseId: coupon.courseId,
+    courseTitle: coupon.courseTitle ?? "Unknown Course",
+    redeemedByEmail: coupon.redeemedByEmail,
+    createdAt: coupon.createdAt,
+  }));
 
   return { courseStats, couponRows };
 }

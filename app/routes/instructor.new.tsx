@@ -40,7 +40,11 @@ function generateSlug(name: string) {
 }
 
 function getCourseBySlug(slug: string) {
-  return db.select().from(courses).where(eq(courses.slug, slug)).get();
+  return db
+    .select({ id: courses.id })
+    .from(courses)
+    .where(eq(courses.slug, slug))
+    .get();
 }
 
 function createCourse(
@@ -68,7 +72,7 @@ function createCourse(
       status: CourseStatus.Draft,
       coverImageUrl,
     })
-    .returning()
+    .returning({ slug: courses.slug })
     .get();
 }
 

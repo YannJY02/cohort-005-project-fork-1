@@ -195,15 +195,6 @@ function getModuleById(id: number) {
   return db.select().from(modules).where(eq(modules.id, id)).get();
 }
 
-function getModulesByCourse(courseId: number) {
-  return db
-    .select()
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .orderBy(modules.position)
-    .all();
-}
-
 function createModule(
   courseId: number,
   title: string,
@@ -246,20 +237,10 @@ function reorderModules(courseId: number, moduleIds: number[]) {
       .where(and(eq(modules.id, moduleIds[i]), eq(modules.courseId, courseId)))
       .run();
   }
-  return getModulesByCourse(courseId);
 }
 
 function getLessonById(id: number) {
   return db.select().from(lessons).where(eq(lessons.id, id)).get();
-}
-
-function getLessonsByModule(moduleId: number) {
-  return db
-    .select()
-    .from(lessons)
-    .where(eq(lessons.moduleId, moduleId))
-    .orderBy(lessons.position)
-    .all();
 }
 
 function createLesson(
@@ -312,7 +293,6 @@ function reorderLessons(moduleId: number, lessonIds: number[]) {
       .where(and(eq(lessons.id, lessonIds[i]), eq(lessons.moduleId, moduleId)))
       .run();
   }
-  return getLessonsByModule(moduleId);
 }
 
 function moveLessonToModule(

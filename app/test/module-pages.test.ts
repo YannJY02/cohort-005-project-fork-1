@@ -1,4 +1,4 @@
-import { eq, placeholder } from "drizzle-orm";
+import { eq, placeholder, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   courses,
@@ -74,6 +74,46 @@ it("loads one module and course-wide progress across 1,050 modules", async () =>
   expect(student.module.lessons).toMatchObject([{ id: 1, content: "Body" }]);
   expect(teacher.module).toEqual(student.module);
   expect(teacher.course).toEqual(student.course);
+});
+
+it("rounds only the module and lesson lookup keys for progress", async () => {
+  const { user, course } = seedBaseData(db);
+  const { Completed, InProgress } = LessonProgressStatus;
+  // SQLite distinguishes these integers, but both read back as 2 ** 53.
+  const exact = 2 ** 53;
+  const adjacent = sql`9007199254740993`;
+  db.insert(modules)
+    .values([
+      { id: 1, courseId: course.id, title: "Current", position: 1 },
+      { id: exact, courseId: course.id, title: "Exact", position: 2 },
+      { id: adjacent, courseId: course.id, title: "Adjacent", position: 3 },
+    ])
+    .run();
+  db.insert(lessons)
+    .values([
+      { id: exact, moduleId: 1, title: "First", position: 1 },
+      { id: adjacent, moduleId: 1, title: "Second", position: 2 },
+      { id: 2, moduleId: exact, title: "Included", position: 1 },
+      { id: 3, moduleId: adjacent, title: "Excluded", position: 1 },
+    ])
+    .run();
+  db.insert(enrollments).values({ userId: user.id, courseId: course.id }).run();
+  db.insert(lessonProgress)
+    .values([
+      { userId: user.id, lessonId: exact, status: Completed },
+      { userId: user.id, lessonId: adjacent, status: InProgress },
+      { userId: user.id, lessonId: 2, status: Completed },
+      { userId: user.id, lessonId: 3, status: Completed },
+    ])
+    .run();
+
+  const student = await studentModule({
+    params: { slug: course.slug, moduleId: "1" },
+    request: await requestFor(user.id),
+  } as Parameters<typeof studentModule>[0]);
+
+  expect(student.lessonProgressMap).toEqual({ 2: Completed, [exact]: Completed });
+  expect(student.completedLessons).toBe(2);
 });
 
 it.each([

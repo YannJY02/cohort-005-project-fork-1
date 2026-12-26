@@ -9,7 +9,7 @@ import {
   modules,
   LessonProgressStatus,
 } from "~/db/schema";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getModuleCourse, getModuleWithLessons } from "~/lib/module-page.server";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
@@ -47,11 +47,15 @@ function isUserEnrolled(userId: number, courseId: number) {
 }
 
 function getLessonProgressForCourse(userId: number, courseId: number) {
-  const courseLessonIds = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(eq(modules.courseId, courseId));
+  // The original queries read each ID into a JS Number before binding it
+  // again. Round only the lookup keys and let IN collapse any collisions.
+  const courseLessonIds = sql`(
+    select cast(${lessons.id} as real) from ${lessons}
+    where ${lessons.moduleId} in (
+      select cast(${modules.id} as real) from ${modules}
+      where ${modules.courseId} = ${courseId}
+    )
+  )`;
 
   return db
     .select({ lessonId: lessonProgress.lessonId, status: lessonProgress.status })

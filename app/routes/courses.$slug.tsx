@@ -169,20 +169,76 @@ function getCourseLessonIds(courseId: number): number[] {
   return courseLessons.map((l) => l.id);
 }
 
-function getLessonProgressForCourse(userId: number, lessonIds: number[]) {
-  if (lessonIds.length === 0) return [];
+// Match IDs read into a JavaScript Number and bound again, even outside the
+// safe integer range. Only round the lookup key, never the stored foreign key.
+function lookupId(id: typeof modules.id | typeof lessons.id) {
+  return sql<number>`cast(${id} as real)`;
+}
 
-  return db
-    .select({ lessonId: lessonProgress.lessonId, status: lessonProgress.status })
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        inArray(lessonProgress.lessonId, idList(lessonIds))
-      )
+// Run this subquery afresh for each stage, even if the first tree was empty.
+function currentLessonIds(courseId: number) {
+  return sql`
+    select ${lookupId(lessons.id)} as id from ${lessons}
+    where ${lessons.moduleId} in (
+      select ${lookupId(modules.id)} from ${modules}
+      where ${modules.courseId} = ${courseId}
     )
-    .orderBy(lessonProgress.lessonId, lessonProgress.id)
-    .all();
+  `;
+}
+
+function getLessonCountForCourse(courseId: number) {
+  return db.get<{ total: number }>(sql`
+    select count(*) as total from (${currentLessonIds(courseId)})
+  `).total;
+}
+
+function calculateProgress(userId: number, courseId: number) {
+  const ids = db
+    .all<{ id: number }>(currentLessonIds(courseId))
+    .map((lesson) => lesson.id);
+  if (ids.length === 0) return 0;
+
+  // Duplicate completions count, but each lesson contributes once to the total.
+  const { completed } = db.get<{ completed: number }>(sql`
+    select count(*) as completed from ${lessonProgress}
+    where ${lessonProgress.userId} = ${userId}
+      and ${lessonProgress.status} = ${LessonProgressStatus.Completed}
+      and ${lessonProgress.lessonId} in ${idList(ids)}
+  `);
+  return Math.round((completed / ids.length) * 100);
+}
+
+function getLessonProgressForCourse(userId: number, courseId: number) {
+  return db.all<{ lessonId: number; status: LessonProgressStatus }>(sql`
+    select ${lessonProgress.lessonId} as lessonId, ${lessonProgress.status} as status
+    from ${lessonProgress}
+    where ${lessonProgress.userId} = ${userId}
+      and ${lessonProgress.lessonId} in (${currentLessonIds(courseId)})
+    order by ${lessonProgress.lessonId}, ${lessonProgress.id}
+  `);
+}
+
+function getNextIncompleteLessonId(userId: number, courseId: number) {
+  const rows = db.all<{ lessonId: number; status: LessonProgressStatus | null }>(sql`
+    select ${lessons.id} as lessonId, ${lessonProgress.status} as status
+    from ${modules}
+    inner join ${lessons} on ${lessons.moduleId} = ${lookupId(modules.id)}
+    left join ${lessonProgress}
+      on ${lessonProgress.userId} = ${userId}
+      and ${lessonProgress.lessonId} = ${lookupId(lessons.id)}
+    where ${modules.courseId} = ${courseId}
+    order by ${modules.position}, ${modules.id},
+             ${lessons.position}, ${lessons.id}, ${lessonProgress.id}
+  `);
+
+  // Resume uses only the first status, including a missing status.
+  let previousLessonId: number | undefined;
+  for (const { lessonId, status } of rows) {
+    if (lessonId === previousLessonId) continue;
+    if (status !== LessonProgressStatus.Completed) return lessonId;
+    previousLessonId = lessonId;
+  }
+  return null;
 }
 
 type CourseRatingSummary = {
@@ -409,10 +465,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     throw data("Course not found", { status: 404 });
   }
 
-  const lessonCount = courseWithDetails.modules.reduce(
-    (count, mod) => count + mod.lessons.length,
-    0
-  );
+  const lessonCount = getLessonCountForCourse(course.id);
   const currentUserId = await getCurrentUserId(request);
 
   let enrolled = false;
@@ -430,30 +483,17 @@ export async function loader({ params, request }: Route.LoaderArgs) {
         price: courseWithDetails.price,
       });
 
-      const lessonIds = courseWithDetails.modules.flatMap((mod) =>
-        mod.lessons.map((lesson) => lesson.id)
-      );
+      // Each step can see changes since the previous read. Keep the original
+      // course tree for display, and let the last status win in the map.
+      progress = calculateProgress(currentUserId, course.id);
       const progressRecords = getLessonProgressForCourse(
         currentUserId,
-        lessonIds
+        course.id
       );
-      // Duplicates count toward progress. Resume uses the first status for each
-      // lesson, while the displayed status is the last one.
-      const firstStatus = new Map<number, LessonProgressStatus>();
-      let completedCount = 0;
       for (const { lessonId, status } of progressRecords) {
-        if (status === LessonProgressStatus.Completed) completedCount++;
-        if (!firstStatus.has(lessonId)) firstStatus.set(lessonId, status);
         lessonProgressMap[lessonId] = status;
       }
-
-      if (lessonCount > 0) {
-        progress = Math.round((completedCount / lessonCount) * 100);
-      }
-      nextLessonId =
-        lessonIds.find(
-          (id) => firstStatus.get(id) !== LessonProgressStatus.Completed
-        ) ?? null;
+      nextLessonId = getNextIncompleteLessonId(currentUserId, course.id);
     }
   }
 

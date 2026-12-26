@@ -1,5 +1,5 @@
 import { RouterContextProvider } from "react-router";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { db } from "~/db";
 import { courses, CourseStatus, modules } from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
@@ -11,9 +11,28 @@ vi.mock("~/db", async () => {
   return { db: createTestDb() };
 });
 
+beforeEach(() => {
+  db.$client.exec("BEGIN");
+  return () => {
+    db.$client.exec("ROLLBACK");
+  };
+});
+
 afterAll(() => {
   db.$client.close();
 });
+
+async function loaderArgs(userId: number) {
+  const url = new URL("https://example.com/courses");
+  const cookie = await setCurrentUserId(new Request(url), userId);
+  return {
+    request: new Request(url, { headers: { Cookie: cookie } }),
+    url,
+    pattern: "/courses",
+    params: {},
+    context: new RouterContextProvider(),
+  };
+}
 
 it("counts lessons and completion records for the user's three latest courses", async () => {
   const { user, instructor, course } = seedBaseData(db);
@@ -35,15 +54,7 @@ it("counts lessons and completion records for the user's three latest courses", 
     )
     .run();
 
-  const url = new URL("https://example.com/courses");
-  const cookie = await setCurrentUserId(new Request(url), user.id);
-  const args = {
-    request: new Request(url, { headers: { Cookie: cookie } }),
-    url,
-    pattern: "/courses",
-    params: {},
-    context: new RouterContextProvider(),
-  };
+  const args = await loaderArgs(user.id);
   expect((await loader(args)).recentCourses).toEqual([]);
 
   db.$client.exec(`
@@ -66,5 +77,33 @@ it("counts lessons and completion records for the user's three latest courses", 
     { courseId: 3, completedLessons: 0, totalLessons: 1, progress: 0 },
     { courseId: 4, completedLessons: 0, totalLessons: 1050, progress: 0 },
     { courseId: 1, completedLessons: 4, totalLessons: 3, progress: 133 },
+  ]);
+});
+
+it("keeps activity order exact when adjacent IDs share a progress lookup key", async () => {
+  const { user, course } = seedBaseData(db);
+  db.insert(courses).values({ ...course, id: 2, slug: "second" }).run();
+
+  const key = 2n ** 53n;
+  const adjacent = key + 1n;
+  db.$client.exec(`
+    INSERT INTO modules (id, course_id, title, position, created_at) VALUES
+      (1, 1, 'A', 1, '2026'), (${key}, 1, 'B', 2, '2026'),
+      (${adjacent}, 2, 'C', 1, '2026');
+    INSERT INTO lessons (id, module_id, title, position, created_at) VALUES
+      (11, 1, 'A', 1, '2026'), (${key}, ${key}, 'B', 1, '2026'),
+      (${adjacent}, ${key}, 'C', 2, '2026'), (21, ${adjacent}, 'D', 1, '2026');
+    INSERT INTO lesson_progress (id, user_id, lesson_id, status) VALUES
+      (1, ${user.id}, ${key}, 'completed'), (2, ${user.id}, ${key}, 'completed'),
+      (${key}, ${user.id}, ${adjacent}, 'completed'),
+      (${adjacent}, ${user.id}, 21, 'completed');
+  `);
+
+  // Both courses look up module "key". Its two lessons share a lookup
+  // key too, so the two completions on that key count once each per course.
+  const args = await loaderArgs(user.id);
+  expect((await loader(args)).recentCourses).toMatchObject([
+    { courseId: 2, completedLessons: 2, totalLessons: 2, progress: 100 },
+    { courseId: 1, completedLessons: 2, totalLessons: 3, progress: 67 },
   ]);
 });

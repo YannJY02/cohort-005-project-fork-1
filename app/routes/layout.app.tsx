@@ -5,7 +5,7 @@ import { DevUI } from "~/components/dev-ui";
 import { Toaster } from "sonner";
 import { getCurrentUserId, getDevCountry } from "~/lib/session";
 import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
-import { and, count, countDistinct, desc, eq, inArray, max } from "drizzle-orm";
+import { and, desc, eq, inArray, max, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   users,
@@ -78,26 +78,44 @@ function getRecentlyProgressedCourses(userId: number) {
   if (recent.length === 0) return [];
 
   const courseIds = recent.map((course) => course.courseId);
-  const counts = db
-    .select({
-      courseId: modules.courseId,
-      // Duplicate completions count separately, but each lesson counts once.
-      completedLessons: count(lessonProgress.id),
-      totalLessons: countDistinct(lessons.id),
-    })
-    .from(modules)
-    .innerJoin(lessons, eq(lessons.moduleId, modules.id))
-    .leftJoin(
-      lessonProgress,
-      and(
-        eq(lessonProgress.lessonId, lessons.id),
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed)
-      )
+  const inRecentCourses = inArray(modules.courseId, courseIds);
+  const minSafe = Number.MIN_SAFE_INTEGER;
+  const maxSafe = Number.MAX_SAFE_INTEGER;
+
+  // The original lookups bound module and lesson IDs as JS numbers. Only
+  // round lookup keys, and keep the primary-key join for safe module IDs.
+  // Distinct record IDs prevent rounded keys from multiplying completions
+  // while preserving separate completions of the same lesson.
+  const counts = db.all<{
+    courseId: number;
+    completedLessons: number;
+    totalLessons: number;
+  }>(sql`
+    WITH recent_lessons(course_id, lesson_id) AS (
+      SELECT ${modules.courseId}, ${lessons.id}
+      FROM ${modules}
+      JOIN ${lessons} ON ${lessons.moduleId} = ${modules.id}
+      WHERE ${inRecentCourses}
+        AND ${modules.id} BETWEEN ${minSafe} AND ${maxSafe}
+
+      UNION ALL
+
+      SELECT ${modules.courseId}, ${lessons.id}
+      FROM ${modules}
+      JOIN ${lessons} ON ${lessons.moduleId} = CAST(${modules.id} AS REAL)
+      WHERE ${inRecentCourses}
+        AND (${modules.id} < ${minSafe} OR ${modules.id} > ${maxSafe})
     )
-    .where(inArray(modules.courseId, courseIds))
-    .groupBy(modules.courseId)
-    .all();
+    SELECT r.course_id AS courseId,
+           COUNT(DISTINCT ${lessonProgress.id}) AS completedLessons,
+           COUNT(DISTINCT r.lesson_id) AS totalLessons
+    FROM recent_lessons r
+    LEFT JOIN ${lessonProgress}
+      ON ${lessonProgress.lessonId} = CAST(r.lesson_id AS REAL)
+      AND ${lessonProgress.userId} = ${userId}
+      AND ${lessonProgress.status} = ${LessonProgressStatus.Completed}
+    GROUP BY r.course_id
+  `);
 
   return recent.map((course) => {
     const stats = counts.find((row) => row.courseId === course.courseId);

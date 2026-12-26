@@ -482,13 +482,19 @@ function courseLessonIds(courseId: number) {
     .where(eq(modules.courseId, courseId));
 }
 
-function getCourseProgressSummary(
-  courseId: number,
-  totalLessons: number
-): CourseProgressSummary {
+function getCourseProgressSummary(courseId: number): CourseProgressSummary {
+  const totals = db
+    .select({ totalLessons: count(lessons.id) })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .get();
+
+  const totalLessons = totals?.totalLessons ?? 0;
+
   // One grouped row per enrollee, including the ones who never started: a
   // student who bought and vanished is the finding, so a left join keeps them.
-  const perStudent = db
+  const query = db
     .select({
       userId: enrollments.userId,
       completed: countDistinct(lessonProgress.lessonId),
@@ -503,8 +509,8 @@ function getCourseProgressSummary(
       )
     )
     .where(eq(enrollments.courseId, courseId))
-    .groupBy(enrollments.userId)
-    .all();
+    .groupBy(enrollments.userId);
+  const perStudent = db.values<[userId: number, completed: number]>(query);
 
   if (perStudent.length === 0 || totalLessons === 0) {
     return {
@@ -515,18 +521,18 @@ function getCourseProgressSummary(
     };
   }
 
-  const totalPercent = perStudent.reduce(
-    (running, student) => running + (student.completed / totalLessons) * 100,
-    0
-  );
+  let totalPercent = 0;
+  let finishedCount = 0;
+  for (const [, completed] of perStudent) {
+    totalPercent += (completed / totalLessons) * 100;
+    if (completed >= totalLessons) finishedCount++;
+  }
 
   return {
     enrolledCount: perStudent.length,
     totalLessons,
     averageProgressPercent: Math.round(totalPercent / perStudent.length),
-    finishedCount: perStudent.filter(
-      (student) => student.completed >= totalLessons
-    ).length,
+    finishedCount,
   };
 }
 
@@ -536,8 +542,14 @@ const REACHED_STATUSES = [
   LessonProgressStatus.Completed,
 ];
 
-function getCourseProgressAndFunnel(courseId: number | null) {
-  if (courseId === null) return { progress: null, funnel: null };
+function getCourseDropOff(courseId: number): CourseFunnel {
+  const enrolled = db
+    .select({ enrolledCount: countDistinct(enrollments.userId) })
+    .from(enrollments)
+    .where(eq(enrollments.courseId, courseId))
+    .get();
+
+  const enrolledCount = enrolled?.enrolledCount ?? 0;
 
   const curriculum = db
     .select({
@@ -552,14 +564,7 @@ function getCourseProgressAndFunnel(courseId: number | null) {
     .orderBy(modules.position, lessons.position)
     .all();
 
-  // The curriculum has one row per lesson, and progress groups by enrollee
-  // even when the same student has enrolled more than once.
-  const progress = getCourseProgressSummary(courseId, curriculum.length);
-  const funnel: CourseFunnel = {
-    enrolledCount: progress.enrolledCount,
-    modules: [],
-  };
-  if (curriculum.length === 0) return { progress, funnel };
+  if (curriculum.length === 0) return { enrolledCount, modules: [] };
 
   const positionOf = new Map(
     curriculum.map((row, position) => [row.lessonId, position])
@@ -611,7 +616,8 @@ function getCourseProgressAndFunnel(courseId: number | null) {
     reachedAt[position] = running;
   }
 
-  let previousReached = funnel.enrolledCount;
+  const grouped: FunnelModule[] = [];
+  let previousReached = enrolledCount;
 
   curriculum.forEach((row, position) => {
     const reachedCount = reachedAt[position];
@@ -623,12 +629,12 @@ function getCourseProgressAndFunnel(courseId: number | null) {
     };
     previousReached = reachedCount;
 
-    const current = funnel.modules.at(-1);
+    const current = grouped.at(-1);
     if (current?.moduleId === row.moduleId) {
       current.lessons.push(lesson);
       current.dropWithin = current.reachedCount - reachedCount;
     } else {
-      funnel.modules.push({
+      grouped.push({
         moduleId: row.moduleId,
         title: row.moduleTitle,
         reachedCount,
@@ -638,7 +644,7 @@ function getCourseProgressAndFunnel(courseId: number | null) {
     }
   });
 
-  return { progress, funnel };
+  return { enrolledCount, modules: grouped };
 }
 
 function getCourseQuizPassRates(
@@ -992,7 +998,12 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     courseOptions,
     // Progress and drop-off carry no usable timestamp, so they span all time
     // whatever the range control says — and the tab says so on screen.
-    ...getCourseProgressAndFunnel(selectedCourseId),
+    progress:
+      selectedCourseId === null
+        ? null
+        : getCourseProgressSummary(selectedCourseId),
+    funnel:
+      selectedCourseId === null ? null : getCourseDropOff(selectedCourseId),
     // Quiz attempts and purchases are both timestamped, so unlike the two
     // panels above these do honour the range control.
     quizzes:

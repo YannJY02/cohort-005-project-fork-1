@@ -528,6 +528,72 @@ function calculateGrade(score: any): any {
   }
 }
 
+function optionsForQuestions(ids: number[]) {
+  // SQLite can compare one or two keys directly. Bind larger lists once.
+  if (ids.length <= 2) return sql`${quizOptions.questionId} in ${ids}`;
+  return sql`${quizOptions.questionId} in (select value from json_each(${JSON.stringify(ids)}))`;
+}
+
+function getCorrectOptionIds(
+  questions: (typeof quizQuestions.$inferSelect)[],
+  selectedAnswers: Record<number, number>
+) {
+  const multipleChoice: number[] = [];
+  let trueFalse: number[] = [];
+  for (const { id, questionType } of questions) {
+    if (!selectedAnswers[id]) continue;
+    if (questionType === "multiple_choice") multipleChoice.push(id);
+    if (questionType === "true_false") trueFalse.push(id);
+  }
+
+  const correct = new Map<number, number>();
+  while (multipleChoice.length || trueFalse.length) {
+    // Choice questions use Drizzle's boolean decoding. True/false questions
+    // specifically require a SQL match, even in a mixed submission.
+    const filters = [];
+    if (multipleChoice.length) {
+      filters.push(
+        and(sql`${quizOptions.isCorrect} <> 0`, optionsForQuestions(multipleChoice))
+      );
+    }
+    if (trueFalse.length) {
+      filters.push(
+        and(eq(quizOptions.isCorrect, true), optionsForQuestions(trueFalse))
+      );
+    }
+    const query = db
+      .select({
+        id: quizOptions.id,
+        questionId: quizOptions.questionId,
+        isCorrect: quizOptions.isCorrect,
+      })
+      .from(quizOptions)
+      .where(sql.join(filters, sql` or `))
+      .orderBy(quizOptions.id);
+
+    if (multipleChoice.length + trueFalse.length === 1) {
+      const first = query.get();
+      if (!first) break;
+      if (first.isCorrect) return correct.set(first.questionId, first.id);
+      // A nonzero choice flag can still decode to false. Check later options.
+    }
+
+    // Preserve the early stop of .get() for true/false-only submissions.
+    const options = multipleChoice.length
+      ? query.all()
+      : query.limit(trueFalse.length).all();
+    for (const { questionId, id, isCorrect } of options) {
+      if (isCorrect === true && !correct.has(questionId)) {
+        correct.set(questionId, id);
+      }
+    }
+    if (multipleChoice.length || options.length < trueFalse.length) break;
+    // Multiple correct rows for one question can consume the limit early.
+    trueFalse = trueFalse.filter((id) => !correct.has(id));
+  }
+  return correct;
+}
+
 function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
   try {
     const quiz = db.select().from(quizzes).where(eq(quizzes.id, quizId)).get();
@@ -543,6 +609,7 @@ function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
       .orderBy(quizQuestions.position)
       .all();
 
+    const correctOptionIds = getCorrectOptionIds(questions, selectedAnswers);
     let correct = 0;
     let total = questions.length;
     const questionResults: any[] = [];
@@ -561,28 +628,7 @@ function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
         continue;
       }
 
-      let correctOptionId = null;
-      if (q.questionType === "multiple_choice") {
-        const opts = db
-          .select()
-          .from(quizOptions)
-          .where(eq(quizOptions.questionId, q.id))
-          .all();
-        const correctOpt = opts.find((o) => o.isCorrect === true);
-        correctOptionId = correctOpt ? correctOpt.id : null;
-      } else if (q.questionType === "true_false") {
-        const correctOpt = db
-          .select()
-          .from(quizOptions)
-          .where(
-            and(
-              eq(quizOptions.questionId, q.id),
-              eq(quizOptions.isCorrect, true)
-            )
-          )
-          .get();
-        correctOptionId = correctOpt ? correctOpt.id : null;
-      }
+      const correctOptionId = correctOptionIds.get(q.id) ?? null;
 
       const isCorrect = selected === correctOptionId;
       if (isCorrect) correct++;

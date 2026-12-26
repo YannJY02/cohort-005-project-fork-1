@@ -270,7 +270,7 @@ function markLessonInProgress(userId: number, lessonId: number) {
 
 function getLastWatchPosition(userId: number, lessonId: number) {
   const lastEvent = db
-    .select()
+    .select({ positionSeconds: videoWatchEvents.positionSeconds })
     .from(videoWatchEvents)
     .where(
       and(
